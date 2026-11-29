@@ -141,7 +141,13 @@ if (DRY_RUN) {
   const r = await api(`/releases/${rel.id}`, {
     method: "PATCH",
     headers: { "content-type": "application/x-www-form-urlencoded" },
-    body: new URLSearchParams({ access_token: TOKEN, body }),
+    body: new URLSearchParams({
+      access_token: TOKEN,
+      tag_name: TAG,
+      name: rel.name || TAG,
+      body,
+      prerelease: "false",
+    }),
   });
   if (r.ok) console.log("[gitee] body synced");
   else console.error(`[gitee] ⚠ body update failed: HTTP ${r.status} (attachments still uploaded)`);
@@ -154,9 +160,18 @@ const listAttachments = async () => {
   return Array.isArray(d) ? d : [];
 };
 
+// Re-runs must not re-upload what is already there: keep attachments whose
+// name AND size match, drop the rest so the upload below replaces them.
+const alreadyThere = new Set();
 let deleteFailed = 0;
 for (const a of await listAttachments()) {
-  if (!files.some((f) => f.name === a.name)) continue;
+  const f = files.find((x) => x.name === a.name);
+  if (!f) continue;
+  if (Number(a.size) === f.size) {
+    alreadyThere.add(f.name);
+    console.log(`[gitee] up to date: ${f.name}`);
+    continue;
+  }
   const r = await api(`/releases/${rel.id}/attach_files/${a.id}?access_token=${encodeURIComponent(TOKEN)}`, {
     method: "DELETE",
   });
@@ -198,7 +213,10 @@ async function uploadOne(f) {
 }
 
 let uploadFailed = 0;
-for (const f of files) if (!(await uploadOne(f))) uploadFailed++;
+for (const f of files) {
+  if (alreadyThere.has(f.name)) continue;
+  if (!(await uploadOne(f))) uploadFailed++;
+}
 
 // ---- verify inventory (name + size) --------------------------------------
 async function inventory() {
