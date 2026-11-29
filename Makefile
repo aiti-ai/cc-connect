@@ -7,10 +7,15 @@ VERSION := v1.5.1-beta.1
 COMMIT     := $(shell git rev-parse --short HEAD 2>/dev/null || echo "none")
 BUILD_TIME := $(shell date -u '+%Y-%m-%dT%H:%M:%SZ')
 
-LDFLAGS := -s -w \
+# Extra linker flags. Recursive (=) on purpose: targets such as release-fork
+# set EXTRA_LDFLAGS through a target-specific variable and LDFLAGS must see it.
+EXTRA_LDFLAGS ?=
+
+LDFLAGS = -s -w \
   -X main.version=$(VERSION) \
   -X main.commit=$(COMMIT) \
-  -X main.buildTime=$(BUILD_TIME)
+  -X main.buildTime=$(BUILD_TIME) \
+  $(EXTRA_LDFLAGS)
 
 PLATFORMS := \
   linux/amd64 \
@@ -75,7 +80,7 @@ endif
 _BUILD_TAGS := $(strip $(_EXCLUDE_TAGS) goolm)
 _TAGS_FLAG  := $(if $(_BUILD_TAGS),-tags '$(_BUILD_TAGS)',)
 
-.PHONY: build run clean test test-fast test-full test-smoke test-e2e test-release test-release-local test-blackbox-smoke test-release-smoke test-performance pre-test lint release release-all web
+.PHONY: build run clean test test-fast test-full test-smoke test-e2e test-release test-release-local test-blackbox-smoke test-release-smoke test-performance pre-test lint release release-all release-fork web
 
 web:
 	@if [ ! -d web/node_modules ]; then cd web && npm install; fi
@@ -171,6 +176,23 @@ test:
 
 lint:
 	golangci-lint run ./...
+
+# ---------------------------------------------------------------------------
+# Fork release: identical artifacts to release-all, but the binary's
+# self-update sources are pinned to our own release repo (see FORK.md).
+# Without the pin, /update would replace a fork build with the upstream one
+# and drop the patches it carries.
+# ---------------------------------------------------------------------------
+FORK_GH_REPO    ?= aiti-ai/cc-connect
+FORK_GITEE_REPO ?= aiti-ai/cc-connect
+FORK_LDFLAGS = \
+  -X main.githubRepo=$(FORK_GH_REPO) \
+  -X main.giteeRepo=$(FORK_GITEE_REPO) \
+  -X $(MODULE)/core.updateRepo=$(FORK_GH_REPO) \
+  -X $(MODULE)/core.updateGiteeRepo=$(FORK_GITEE_REPO)
+
+release-fork: EXTRA_LDFLAGS = $(FORK_LDFLAGS)
+release-fork: release-all
 
 release-all: web clean
 	@mkdir -p $(DIST)
