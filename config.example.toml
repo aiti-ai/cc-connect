@@ -2340,7 +2340,6 @@ app_secret = "your-feishu-app-secret"
 #
 # [projects.agent.options]
 # work_dir = "/path/to/project"
-# socket = "~/.pi/web/data/aiti-channels/config/acp/default.sock"   # pi-web ACP socket
 # socket = "~/.pi/web/data/aiti-channels/config/acp/default.sock"   # pi-web ACP socket (POSIX)
 # Windows：pi-web 侧 ACP server 为命名管（Go 无法直连），改走 pi-web 侧的 TCP 桥：
 # socket = "tcp://127.0.0.1:<port>"   # pi-web ACP socket (Windows, TCP bridge)
