@@ -145,10 +145,13 @@ jobs:
 
   gitee-mirror:
     needs: github-release
-    runs-on: ubuntu-latest
-    # Cross-border uploads to Gitee stall often enough that this must never hold
-    # the GitHub release hostage: the release above is the source of truth and
-    # the mirror can be re-run any time (see FORK.md, local command).
+    # Self-hosted runner in the CN network (label self-ubuntu25): uploads from a
+    # GitHub runner to Gitee time out on every retry (6 archives x 3 tries blew
+    # the 20-minute cap), while the same upload completes in minutes locally.
+    # Fork PR workflows stay on ubuntu-latest, so public-PR code never lands here.
+    runs-on: [self-hosted, self-ubuntu25]
+    # The release above is the source of truth: the mirror must never hold it
+    # hostage, and it can be re-run any time (see FORK.md, local command).
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
