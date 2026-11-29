@@ -25,9 +25,13 @@ type fakeAcpServer struct {
 	// onNotify, when set, observes every notification method the server receives.
 	onNotify func(method string)
 
-	mu      sync.Mutex
-	conns   []net.Conn
-	connSeq int // per-connection session id sequence (concurrent-session tests)
+	mu          sync.Mutex
+	conns       []net.Conn
+	connSeq     int // per-connection session id sequence (concurrent-session tests)
+	configCalls []string
+	queueCalls  []string
+	// queue is the payload every _pi/queue call answers with; tests override it.
+	queue map[string]any
 }
 
 func startFakeAcpServer(t *testing.T) *fakeAcpServer {
@@ -96,7 +100,13 @@ func (s *fakeAcpServer) serve(conn net.Conn) {
 				"jsonrpc": "2.0", "id": req.ID,
 				"result": map[string]any{
 					"protocolVersion":   1,
-					"agentCapabilities": map[string]any{"loadSession": true, "sessionCapabilities": map[string]any{}},
+					"agentCapabilities": map[string]any{"loadSession": true, "sessionCapabilities": map[string]any{"list": map[string]any{}}},
+					"_meta": map[string]any{"pi": map[string]any{
+						"version":        1,
+						"models":         []any{map[string]any{"value": "prov-a/model-1", "name": "Model One"}, map[string]any{"value": "prov-b/model-2", "name": "Model Two"}},
+						"thinkingLevels": []string{"off", "low", "high"},
+						"defaults":       map[string]any{"model": "prov-a/model-1", "thinkingLevel": "high"},
+					}},
 				},
 			})
 		case "session/load":
@@ -121,6 +131,49 @@ func (s *fakeAcpServer) serve(conn net.Conn) {
 			_ = enc.Encode(map[string]any{
 				"jsonrpc": "2.0", "id": req.ID,
 				"result": map[string]any{"sessionId": sid},
+			})
+		case "session/list":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"sessions": []any{
+					map[string]any{"sessionId": "pi-sess-1", "cwd": "/tmp/wd", "title": "First session", "updatedAt": "2026-11-29T10:00:00Z", "messageCount": 7},
+					map[string]any{"sessionId": "pi-sess-2", "cwd": "/tmp/other", "title": "Other project", "updatedAt": "2026-11-29T11:00:00Z"},
+				}},
+			})
+		case "session/set_config_option":
+			s.mu.Lock()
+			s.configCalls = append(s.configCalls, string(line))
+			s.mu.Unlock()
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"configOptions": []any{}},
+			})
+		case "_pi/history":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"messages": []any{
+					map[string]any{"role": "user", "text": "hello"},
+					map[string]any{"role": "assistant", "text": "hi there"},
+				}},
+			})
+		case "_pi/skills":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"skills": []any{map[string]any{"name": "demo-skill", "description": "does demo things"}}},
+			})
+		case "_pi/memory":
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": map[string]any{"global": "/home/u/.pi/agent/AGENTS.md", "project": "/tmp/wd/AGENTS.md"},
+			})
+		case "_pi/queue":
+			s.mu.Lock()
+			s.queueCalls = append(s.queueCalls, string(line))
+			q := s.queue
+			s.mu.Unlock()
+			_ = enc.Encode(map[string]any{
+				"jsonrpc": "2.0", "id": req.ID,
+				"result": q,
 			})
 		default:
 			_ = enc.Encode(map[string]any{
@@ -376,22 +429,20 @@ func TestStartSession_FullFlow(t *testing.T) {
 	}
 }
 
-// TestStartSession_StaleIDSelfHeal: a persisted session id that the server no
-// longer knows (registry lost) must not break StartSession — agent/acp warns
-// and falls back to session/new, returning a fresh id.
-func TestStartSession_StaleIDSelfHeal(t *testing.T) {
+// TestStartSession_StaleIDFails: a persisted session id the backend no longer
+// knows must FAIL instead of silently opening a brand-new session — an empty
+// shell under the same id would look like the user switched conversations.
+// (The engine then reports it and starts a fresh session explicitly.)
+func TestStartSession_StaleIDFails(t *testing.T) {
 	srv := startFakeAcpServer(t)
 	a, _ := New(map[string]any{"socket": srv.listener.Addr().String(), "work_dir": t.TempDir()})
 	sess, err := a.StartSession(context.Background(), "acp-stale")
-	if err != nil {
-		t.Fatalf("StartSession with stale id should self-heal: %v", err)
+	if err == nil {
+		_ = sess.Close()
+		t.Fatal("StartSession with stale id must fail (no silent empty shell)")
 	}
-	defer func() { _ = sess.Close() }()
-	if got := sess.CurrentSessionID(); got != "acp-test-1234" {
-		t.Fatalf("CurrentSessionID = %q, want fresh acp-test-1234", got)
-	}
-	if !sess.Alive() {
-		t.Fatal("session should be alive after self-heal")
+	if !strings.Contains(err.Error(), "acp-stale") {
+		t.Fatalf("error should name the session, got: %v", err)
 	}
 }
 
@@ -663,5 +714,197 @@ func TestIntegration_PiWebSocket(t *testing.T) {
 		case <-deadline:
 			t.Fatalf("timed out waiting for reply (got %q)", text.String())
 		}
+	}
+}
+
+// --- pi-web over-ACP capabilities (no filesystem on the Go side) -----------
+
+func newTestAgent(t *testing.T, srv *fakeAcpServer, workDir string) *Agent {
+	t.Helper()
+	a, err := New(map[string]any{"socket": srv.listener.Addr().String()[:0] + socketPathOf(srv), "work_dir": workDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a.(*Agent)
+}
+
+func socketPathOf(srv *fakeAcpServer) string {
+	if addr, ok := srv.listener.Addr().(*net.UnixAddr); ok {
+		return addr.Name
+	}
+	return "tcp://" + srv.listener.Addr().String()
+}
+
+func TestListSessions_OverAcp(t *testing.T) {
+	srv := startFakeAcpServer(t)
+	a := newTestAgent(t, srv, "/tmp/wd")
+	got, err := a.ListSessions(context.Background())
+	if err != nil {
+		t.Fatalf("ListSessions: %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("got %d sessions, want 1 (cwd filter)", len(got))
+	}
+	if got[0].ID != "pi-sess-1" || got[0].MessageCount != 7 || got[0].Summary != "First session" {
+		t.Fatalf("unexpected session: %+v", got[0])
+	}
+	if got[0].ModifiedAt.IsZero() {
+		t.Fatal("ModifiedAt not parsed")
+	}
+}
+
+func TestAvailableModels_FromInitializeMeta(t *testing.T) {
+	srv := startFakeAcpServer(t)
+	a := newTestAgent(t, srv, "/tmp/wd")
+	models := a.AvailableModels(context.Background())
+	if len(models) != 2 {
+		t.Fatalf("got %d models, want 2", len(models))
+	}
+	if models[0].Name != "prov-a/model-1" || models[0].Alias != "model-1" || models[0].Desc != "Model One" {
+		t.Fatalf("unexpected model: %+v", models[0])
+	}
+	// /model picks by alias, and the agent remembers it for the next session.
+	a.SetModel(models[1].Name)
+	if got := a.GetModel(); got != "prov-b/model-2" {
+		t.Fatalf("GetModel = %q", got)
+	}
+}
+
+func TestReasoningEfforts_FromInitializeMeta(t *testing.T) {
+	srv := startFakeAcpServer(t)
+	a := newTestAgent(t, srv, "/tmp/wd")
+	levels := a.AvailableReasoningEfforts()
+	if strings.Join(levels, ",") != "off,low,high" {
+		t.Fatalf("levels = %v", levels)
+	}
+	a.SetReasoningEffort("LOW")
+	if got := a.GetReasoningEffort(); got != "low" {
+		t.Fatalf("GetReasoningEffort = %q", got)
+	}
+}
+
+func TestSetModel_LiveCallsConfigOption(t *testing.T) {
+	srv := startFakeAcpServer(t)
+	a := newTestAgent(t, srv, "/tmp/wd")
+	sess, err := a.StartSession(context.Background(), "")
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+	a.SetModel("prov-a/model-x")
+	a.SetReasoningEffort("high")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		srv.mu.Lock()
+		n := len(srv.configCalls)
+		var last string
+		if n > 0 {
+			last = srv.configCalls[n-1]
+		}
+		srv.mu.Unlock()
+		if n >= 2 && strings.Contains(last, "thought_level") {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	srv.mu.Lock()
+	calls := append([]string(nil), srv.configCalls...)
+	srv.mu.Unlock()
+	t.Fatalf("expected model + thought_level set_config_option calls, got %v", calls)
+}
+
+func TestGetSessionHistory_OverAcp(t *testing.T) {
+	srv := startFakeAcpServer(t)
+	a := newTestAgent(t, srv, "/tmp/wd")
+	entries, err := a.GetSessionHistory(context.Background(), "pi-sess-1", 10)
+	if err != nil {
+		t.Fatalf("GetSessionHistory: %v", err)
+	}
+	if len(entries) != 2 || entries[0].Role != "user" || entries[1].Content != "hi there" {
+		t.Fatalf("unexpected history: %+v", entries)
+	}
+}
+
+func TestListSkillsAndMemory_OverAcp(t *testing.T) {
+	srv := startFakeAcpServer(t)
+	a := newTestAgent(t, srv, "/tmp/wd")
+	sess, err := a.StartSession(context.Background(), "")
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	skills, err := a.ListSkills(context.Background())
+	if err != nil {
+		t.Fatalf("ListSkills: %v", err)
+	}
+	if len(skills) != 1 || skills[0].Name != "demo-skill" {
+		t.Fatalf("unexpected skills: %+v", skills)
+	}
+	if got := a.GlobalMemoryFile(); got != "/home/u/.pi/agent/AGENTS.md" {
+		t.Fatalf("GlobalMemoryFile = %q", got)
+	}
+	if got := a.ProjectMemoryFile(); got != "/tmp/wd/AGENTS.md" {
+		t.Fatalf("ProjectMemoryFile = %q", got)
+	}
+}
+
+func TestQueue_ActionsOverAcp(t *testing.T) {
+	srv := startFakeAcpServer(t)
+	srv.mu.Lock()
+	srv.queue = map[string]any{
+		"steering": []any{},
+		"followUp": []any{map[string]any{"id": "q-1", "index": 0, "kind": "followUp", "text": "queued one", "hasImages": false, "queuedAt": 1}},
+		"counts":   map[string]any{"steeringCount": 0, "followUpCount": 1},
+	}
+	srv.mu.Unlock()
+	a := newTestAgent(t, srv, "/tmp/wd")
+	sess, err := a.StartSession(context.Background(), "")
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	items, err := a.ListQueue(context.Background())
+	if err != nil {
+		t.Fatalf("ListQueue: %v", err)
+	}
+	if len(items) != 1 || items[0].ID != "q-1" || items[0].Index != 1 || items[0].Kind != "followUp" {
+		t.Fatalf("unexpected queue: %+v", items)
+	}
+	if _, err := a.RemoveQueueItem(context.Background(), items[0]); err != nil {
+		t.Fatalf("RemoveQueueItem: %v", err)
+	}
+	if _, err := a.ConvertQueueItem(context.Background(), items[0], "steer"); err != nil {
+		t.Fatalf("ConvertQueueItem: %v", err)
+	}
+	if _, err := a.SteerQueueItem(context.Background(), items[0]); err != nil {
+		t.Fatalf("SteerQueueItem: %v", err)
+	}
+	if n, _, err := a.ClearQueue(context.Background()); err != nil || n != 0 {
+		t.Fatalf("ClearQueue = %d, %v", n, err)
+	}
+	srv.mu.Lock()
+	calls := append([]string(nil), srv.queueCalls...)
+	srv.mu.Unlock()
+	for _, want := range []string{`"action":"list"`, `"action":"remove"`, `"action":"convert"`, `"action":"steer"`, `"action":"clear"`} {
+		found := false
+		for _, c := range calls {
+			if strings.Contains(strings.ReplaceAll(c, " ", ""), want) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("missing %s in %v", want, calls)
+		}
+	}
+}
+
+func TestQueue_RequiresSession(t *testing.T) {
+	srv := startFakeAcpServer(t)
+	a := newTestAgent(t, srv, "/tmp/wd")
+	if _, err := a.ListQueue(context.Background()); err == nil {
+		t.Fatal("ListQueue without a live session should fail")
 	}
 }

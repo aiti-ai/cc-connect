@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 )
 
@@ -46,6 +47,28 @@ type Platform interface {
 
 // ErrNotSupported indicates a platform doesn't support a particular operation.
 var ErrNotSupported = errors.New("operation not supported by this platform")
+
+// ErrQueued marks a Send() that did NOT start a turn: the backend was busy and
+// parked the message in its follow-up queue instead (pi-web / ACP followUp).
+// The engine replies with a "queued" notice and keeps waiting for events
+// rather than printing a transport error — this is what turns the raw
+// `-32000 Agent is already processing` failure into a usable behaviour.
+var ErrQueued = errors.New("message queued (agent busy)")
+
+// QueuedError carries how many messages sit in the backend's follow-up queue.
+// It unwraps to ErrQueued so errors.Is works without knowing the details.
+type QueuedError struct {
+	FollowUps int
+}
+
+func (e *QueuedError) Error() string {
+	if e == nil {
+		return ErrQueued.Error()
+	}
+	return fmt.Sprintf("%s: %d follow-up(s) pending", ErrQueued.Error(), e.FollowUps)
+}
+
+func (e *QueuedError) Unwrap() error { return ErrQueued }
 
 // ErrMaybeDelivered marks a send error where the platform reported a failure
 // but the message may in fact have reached the chat. A caller must NOT blindly
@@ -452,6 +475,28 @@ type UserInputSteerer interface {
 type ToolAuthorizer interface {
 	AddAllowedTools(tools ...string) error
 	GetAllowedTools() []string
+}
+
+// QueueItem is one entry of an agent's streaming queue (steer = injected into
+// the running turn, followUp = runs after it).
+type QueueItem struct {
+	Index     int    // 1-based flat index (steering first, then followUp)
+	Kind      string // "steer" | "followUp"
+	Text      string
+	ID        string // backend id (preferred for mutations: survives index drift)
+	HasImages bool
+	QueuedAt  int64
+}
+
+// QueueManager is an optional interface for agents whose streaming queue can be
+// inspected and edited from IM (/queue list|get|del|clear|steer|followup).
+// Currently implemented by the piweb agent over the ACP `_pi/queue` method.
+type QueueManager interface {
+	ListQueue(ctx context.Context) ([]QueueItem, error)
+	RemoveQueueItem(ctx context.Context, item QueueItem) ([]QueueItem, error)
+	ConvertQueueItem(ctx context.Context, item QueueItem, targetKind string) ([]QueueItem, error)
+	SteerQueueItem(ctx context.Context, item QueueItem) ([]QueueItem, error)
+	ClearQueue(ctx context.Context) (int, []QueueItem, error)
 }
 
 // HistoryProvider is an optional interface for agents that can retrieve

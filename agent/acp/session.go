@@ -97,7 +97,16 @@ type acpSessionConfig struct {
 	// initialThoughtLevel is applied the same way as initialModel, using the
 	// `thought_level` config option that some agents publish (CodeBuddy).
 	initialThoughtLevel string
-	callbacks           sessionCallbacks // may be nil
+	// noResumeFallback refuses the silent "resume failed → session/new" downgrade.
+	// pi-web uses it: a fresh session under the same id would look like the user
+	// switched but their conversation would be an empty shell.
+	noResumeFallback bool
+	// metaModel / metaThinking are vendor `_meta` fields sent with session/new
+	// and session/load for servers that accept a model pick at session creation
+	// (pi-web reads them; every other server ignores unknown `_meta` keys).
+	metaModel    string
+	metaThinking string
+	callbacks    sessionCallbacks // may be nil
 }
 
 // SessionConfig carries the knobs for NewSession, the pre-connected
@@ -108,6 +117,16 @@ type SessionConfig struct {
 	WorkDir         string
 	ResumeSessionID string
 	InitialMode     string
+	// InitialModel / InitialThinkingLevel are forwarded to the ACP server in
+	// the session/new|load `_meta` block. Servers that do not know the fields
+	// ignore them (ACP reserves `_meta` for vendor extensions), so this is safe
+	// for every existing agent.
+	InitialModel         string
+	InitialThinkingLevel string
+	// NoResumeFallback fails the session start when a persisted session cannot
+	// be resumed, instead of silently opening a new one (pi-web: an empty shell
+	// under the same id is worse than an error the IM user can read).
+	NoResumeFallback bool
 }
 
 // NewSession builds an ACP session over an already-established transport
@@ -123,6 +142,9 @@ func NewSession(ctx context.Context, conn io.ReadWriteCloser, cfg SessionConfig)
 		workDir:         cfg.WorkDir,
 		resumeSessionID: cfg.ResumeSessionID,
 		initialMode:     cfg.InitialMode,
+		metaModel:        cfg.InitialModel,
+		metaThinking:     cfg.InitialThinkingLevel,
+		noResumeFallback: cfg.NoResumeFallback,
 	})
 	if err != nil {
 		return nil, err
@@ -148,8 +170,12 @@ func NewSession(ctx context.Context, conn io.ReadWriteCloser, cfg SessionConfig)
 	}()
 
 	if err := s.applyHandshake(acpSessionConfig{
+		workDir:         cfg.WorkDir,
 		resumeSessionID: cfg.ResumeSessionID,
 		initialMode:     cfg.InitialMode,
+		metaModel:        cfg.InitialModel,
+		metaThinking:     cfg.InitialThinkingLevel,
+		noResumeFallback: cfg.NoResumeFallback,
 	}); err != nil {
 		_ = s.Close()
 		return nil, err
@@ -240,7 +266,7 @@ func newACPSession(ctx context.Context, cfg acpSessionConfig) (*acpSession, erro
 // then applies the agent-level mode preference. Both entry points converge
 // here after their transport-specific setup.
 func (s *acpSession) applyHandshake(cfg acpSessionConfig) error {
-	if err := s.handshake(cfg.resumeSessionID, cfg.authMethod); err != nil {
+	if err := s.handshakeCfg(cfg); err != nil {
 		return err
 	}
 
@@ -289,7 +315,33 @@ func (s *acpSession) applyHandshake(cfg acpSessionConfig) error {
 // handshake runs initialize → optional authenticate → session/load or
 // session/new, and caches any modes the server advertises so
 // SetLiveMode / PermissionModes can answer correctly.
+// metaParams wraps the vendor `_meta` block sent with session/new and
+// session/load. ACP reserves `_meta` for vendor extensions, so servers that do
+// not know these keys ignore them; pi-web reads them to pick the model and
+// thinking level at session creation (an IM /model switch without a rebuild).
+func metaParams(cfg acpSessionConfig) map[string]any {
+	meta := map[string]any{}
+	if v := strings.TrimSpace(cfg.metaModel); v != "" {
+		meta["model"] = v
+	}
+	if v := strings.TrimSpace(cfg.metaThinking); v != "" {
+		meta["thinkingLevel"] = v
+	}
+	if len(meta) == 0 {
+		return map[string]any{}
+	}
+	return map[string]any{"_meta": meta}
+}
+
+// handshake keeps the historical two-argument entry point used by tests and by
+// callers that only resume a session (no vendor `_meta`).
 func (s *acpSession) handshake(resumeSessionID string, authMethod string) error {
+	return s.handshakeCfg(acpSessionConfig{resumeSessionID: resumeSessionID, authMethod: authMethod})
+}
+
+func (s *acpSession) handshakeCfg(cfg acpSessionConfig) error {
+	resumeSessionID := cfg.resumeSessionID
+	authMethod := cfg.authMethod
 	initParams := map[string]any{
 		"protocolVersion": 1,
 		"clientCapabilities": map[string]any{
@@ -367,12 +419,22 @@ func (s *acpSession) handshake(resumeSessionID string, authMethod string) error 
 		// servers advertising `resume` reintroduce the deadlock #2038
 		// was written to fix.
 		if resumeMethod != "" {
-			resumeRes, err := s.tr.call(s.ctx, resumeMethod, map[string]any{
+			resumeParams := map[string]any{
 				"sessionId":  resumeSessionID,
 				"cwd":        s.workDir,
 				"mcpServers": []any{},
-			})
+			}
+			for k, v := range metaParams(cfg) {
+				resumeParams[k] = v
+			}
+			resumeRes, err := s.tr.call(s.ctx, resumeMethod, resumeParams)
 			if err != nil {
+				if cfg.noResumeFallback {
+					// Never downgrade to a fresh session here: callers that set this
+					// (pi-web) must surface the failure instead of replacing the
+					// user's conversation with an empty shell.
+					return fmt.Errorf("acp: %s failed for session %s: %w", resumeMethod, resumeSessionID, err)
+				}
 				slog.Warn("acp: session resume failed, starting new session",
 					"method", resumeMethod, "error", err)
 			} else {
@@ -411,6 +473,9 @@ func (s *acpSession) handshake(resumeSessionID string, authMethod string) error 
 	newParams := map[string]any{
 		"cwd":        s.workDir,
 		"mcpServers": []any{},
+	}
+	for k, v := range metaParams(cfg) {
+		newParams[k] = v
 	}
 	newRes, err := s.tr.call(s.ctx, "session/new", newParams)
 	if err != nil {
@@ -1051,6 +1116,21 @@ func (s *acpSession) Send(prompt string, messageID string, images []core.ImageAt
 			TotalTokens      int `json:"totalTokens"`
 			CachedReadTokens int `json:"cachedReadTokens"`
 		} `json:"usage"`
+		Meta struct {
+			Queued bool `json:"queued"`
+			Queue  struct {
+				SteeringCount int `json:"steeringCount"`
+				FollowUpCount int `json:"followUpCount"`
+			} `json:"queue"`
+		} `json:"_meta"`
+	}
+	if json.Unmarshal(res, &pr) == nil && pr.Meta.Queued {
+		// The ACP server parked the message in the backend's follow-up queue
+		// instead of starting a turn (chat was busy). Surface it as a sentinel
+		// error so the engine can reply "queued" instead of printing a raw
+		// JSON-RPC failure (`Agent is already processing…`).
+		s.promptInFlight.Add(-1)
+		return &core.QueuedError{FollowUps: pr.Meta.Queue.FollowUpCount}
 	}
 	if json.Unmarshal(res, &pr) == nil && (pr.Usage.InputTokens > 0 || pr.Usage.TotalTokens > 0) {
 		s.usageMu.Lock()

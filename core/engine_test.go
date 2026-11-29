@@ -17998,3 +17998,154 @@ func TestCmdCurrent_UsesNativeSummaryForCurrentAgentSession(t *testing.T) {
 		t.Fatalf("/list item count = %d, want %d\n%s", got, len(nativeSessions), p.sent[0])
 	}
 }
+
+// --- /queue ---------------------------------------------------------------
+
+// stubQueueAgent exposes a mutable queue and records mutations.
+type stubQueueAgent struct {
+	stubAgent
+	items  []QueueItem
+	remove int
+	steer  int
+	conv   int
+	clear  int
+}
+
+func (a *stubQueueAgent) ListQueue(context.Context) ([]QueueItem, error) { return a.items, nil }
+
+func (a *stubQueueAgent) RemoveQueueItem(_ context.Context, it QueueItem) ([]QueueItem, error) {
+	a.remove++
+	a.items = withoutQueueItem(a.items, it)
+	return a.items, nil
+}
+
+func (a *stubQueueAgent) ConvertQueueItem(_ context.Context, it QueueItem, target string) ([]QueueItem, error) {
+	a.conv++
+	out := append([]QueueItem(nil), a.items...)
+	for i := range out {
+		if out[i].ID == it.ID {
+			out[i].Kind = target
+		}
+	}
+	a.items = out
+	return out, nil
+}
+
+func (a *stubQueueAgent) SteerQueueItem(_ context.Context, it QueueItem) ([]QueueItem, error) {
+	a.steer++
+	a.items = withoutQueueItem(a.items, it)
+	return a.items, nil
+}
+
+func (a *stubQueueAgent) ClearQueue(context.Context) (int, []QueueItem, error) {
+	a.clear++
+	n := len(a.items)
+	a.items = nil
+	return n, a.items, nil
+}
+
+func withoutQueueItem(items []QueueItem, it QueueItem) []QueueItem {
+	out := make([]QueueItem, 0, len(items))
+	for _, x := range items {
+		if x.ID == it.ID {
+			continue
+		}
+		out = append(out, x)
+	}
+	for i := range out {
+		out[i].Index = i + 1
+	}
+	return out
+}
+
+func newQueueTestEngine(t *testing.T) (*Engine, *stubQueueAgent, *stubPlatformEngine) {
+	t.Helper()
+	agent := &stubQueueAgent{items: []QueueItem{
+		{Index: 1, Kind: "steer", Text: "steer one", ID: "q-steer"},
+		{Index: 2, Kind: "followUp", Text: "follow one", ID: "q-follow"},
+	}}
+	p := &stubPlatformEngine{n: "plain"}
+	e := NewEngine("test", agent, []Platform{p}, "", LangEnglish)
+	return e, agent, p
+}
+
+func TestCmdQueue_ListRendersBothKinds(t *testing.T) {
+	e, _, p := newQueueTestEngine(t)
+	e.cmdQueue(p, &Message{SessionKey: "feishu:q1:u1", ReplyCtx: "ctx"}, nil)
+	sent := p.getSent()
+	if len(sent) != 1 {
+		t.Fatalf("got %d messages, want 1: %v", len(sent), sent)
+	}
+	out := sent[0]
+	for _, want := range []string{"Queue", "steer 1", "followUp 1", "steer one", "follow one"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestCmdQueue_GetByIndexAndID(t *testing.T) {
+	e, _, p := newQueueTestEngine(t)
+	e.cmdQueue(p, &Message{SessionKey: "feishu:q1:u1", ReplyCtx: "ctx"}, []string{"get", "2"})
+	if out := p.getSent()[0]; !strings.Contains(out, "follow one") {
+		t.Fatalf("get by index failed:\n%s", out)
+	}
+	p.sent = nil
+	e.cmdQueue(p, &Message{SessionKey: "feishu:q1:u1", ReplyCtx: "ctx"}, []string{"get", "q-ste"})
+	if out := p.getSent()[0]; !strings.Contains(out, "steer one") {
+		t.Fatalf("get by id prefix failed:\n%s", out)
+	}
+}
+
+func TestCmdQueue_MutationsCallBackend(t *testing.T) {
+	e, a, p := newQueueTestEngine(t)
+	msg := func() *Message { return &Message{SessionKey: "feishu:q1:u1", ReplyCtx: "ctx"} }
+
+	e.cmdQueue(p, msg(), []string{"del", "1"})
+	if a.remove != 1 || len(a.items) != 1 {
+		t.Fatalf("del: remove=%d items=%d", a.remove, len(a.items))
+	}
+	e.cmdQueue(p, msg(), []string{"steer", "1"})
+	if a.steer != 1 || len(a.items) != 0 {
+		t.Fatalf("steer: steer=%d items=%d", a.steer, len(a.items))
+	}
+	a.items = []QueueItem{{Index: 1, Kind: "followUp", Text: "x", ID: "q-x"}}
+	e.cmdQueue(p, msg(), []string{"followup", "1"})
+	if a.conv != 1 || a.items[0].Kind != "steer" {
+		t.Fatalf("followup convert: conv=%d items=%+v", a.conv, a.items)
+	}
+	e.cmdQueue(p, msg(), []string{"clear"})
+	if a.clear != 1 || len(a.items) != 0 {
+		t.Fatalf("clear: clear=%d items=%d", a.clear, len(a.items))
+	}
+}
+
+func TestCmdQueue_UnsupportedAgent(t *testing.T) {
+	p := &stubPlatformEngine{n: "plain"}
+	e := NewEngine("test", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	e.cmdQueue(p, &Message{SessionKey: "feishu:q1:u1", ReplyCtx: "ctx"}, nil)
+	if out := p.getSent()[0]; !strings.Contains(out, "queue management") {
+		t.Fatalf("want unsupported notice, got:\n%s", out)
+	}
+}
+
+func TestCmdQueue_UnknownItem(t *testing.T) {
+	e, _, p := newQueueTestEngine(t)
+	e.cmdQueue(p, &Message{SessionKey: "feishu:q1:u1", ReplyCtx: "ctx"}, []string{"del", "9"})
+	if out := p.getSent()[0]; !strings.Contains(out, "No such queue item") {
+		t.Fatalf("want not-found message, got:\n%s", out)
+	}
+}
+
+// TestAsQueuedError covers the sentinel both with and without a typed payload.
+func TestAsQueuedError(t *testing.T) {
+	if qe, ok := asQueuedError(&QueuedError{FollowUps: 3}); !ok || qe.FollowUps != 3 {
+		t.Fatalf("typed queued error not recognised: %v %v", qe, ok)
+	}
+	if _, ok := asQueuedError(fmt.Errorf("wrapped: %w", ErrQueued)); !ok {
+		t.Fatal("wrapped ErrQueued not recognised")
+	}
+	if _, ok := asQueuedError(fmt.Errorf("plain")); ok {
+		t.Fatal("plain error misclassified as queued")
+	}
+}

@@ -353,10 +353,23 @@ const (
 	MsgReasoningChanged      MsgKey = "reasoning_changed"
 	MsgReasoningNotSupported MsgKey = "reasoning_not_supported"
 
-	MsgCompressNotSupported MsgKey = "compress_not_supported"
-	MsgCompressing          MsgKey = "compressing"
-	MsgCompressNoSession    MsgKey = "compress_no_session"
-	MsgCompressDone         MsgKey = "compress_done"
+	MsgCompressNotSupported     MsgKey = "compress_not_supported"
+	MsgQueueNotSupported        MsgKey = "queue_not_supported"
+	MsgQueueItemNotFound        MsgKey = "queue_item_not_found"
+	MsgQueueRemoved             MsgKey = "queue_removed"
+	MsgQueueSteered             MsgKey = "queue_steered"
+	MsgQueueConverted           MsgKey = "queue_converted"
+	MsgQueueCleared             MsgKey = "queue_cleared"
+	MsgQueueUsage               MsgKey = "queue_usage"
+	MsgQueueEmpty               MsgKey = "queue_empty"
+	MsgQueueTitle               MsgKey = "queue_title"
+	MsgQueueItem                MsgKey = "queue_item"
+	MsgQueueHint                MsgKey = "queue_hint"
+	MsgQueuedNotice             MsgKey = "queued_notice"
+	MsgSessionResumeFailedFresh MsgKey = "session_resume_failed_fresh"
+	MsgCompressing              MsgKey = "compressing"
+	MsgCompressNoSession        MsgKey = "compress_no_session"
+	MsgCompressDone             MsgKey = "compress_done"
 
 	MsgMemoryNotSupported MsgKey = "memory_not_supported"
 	MsgMemoryShowProject  MsgKey = "memory_show_project"
@@ -635,6 +648,7 @@ const (
 	MsgBuiltinCmdDir       MsgKey = "dir"
 	MsgBuiltinCmdDiff      MsgKey = "diff"
 	MsgBuiltinCmdPs        MsgKey = "ps"
+	MsgBuiltinCmdQueue     MsgKey = "queue"
 
 	MsgDiffEmpty       MsgKey = "diff_empty"
 	MsgDiffNoDiff2HTML MsgKey = "diff_no_diff2html"
@@ -2494,6 +2508,97 @@ var messages = map[MsgKey]map[Language]string{
 			"`/memory global` — ver memoria global\n" +
 			"`/memory global add <texto>` — agregar a memoria global",
 	},
+	MsgQueueNotSupported: {
+		LangEnglish:            "This agent has no queue management (only backends with a queue, e.g. pi-web, support it).",
+		LangChinese:            "当前 agent 不支持队列管理（仅原生队列后端可用，例如 pi-web）。",
+		LangTraditionalChinese: "目前 agent 不支援佇列管理（僅原生佇列後端可用，例如 pi-web）。",
+		LangJapanese:           "このエージェントはキュー管理に対応していません（pi-web などネイティブキューのバックエンドのみ）。",
+		LangSpanish:            "Este agente no admite gestión de cola (solo backends con cola nativa, p. ej. pi-web).",
+	},
+	MsgQueueEmpty: {
+		LangEnglish:            "The queue is empty.",
+		LangChinese:            "队列为空。",
+		LangTraditionalChinese: "佇列為空。",
+		LangJapanese:           "キューは空です。",
+		LangSpanish:            "La cola está vacía.",
+	},
+	MsgQueueTitle: {
+		LangEnglish:            "**Queue** (%d) · steer %d / followUp %d",
+		LangChinese:            "**队列** (%d) · steer %d / followUp %d",
+		LangTraditionalChinese: "**佇列** (%d) · steer %d / followUp %d",
+		LangJapanese:           "**キュー** (%d) · steer %d / followUp %d",
+		LangSpanish:            "**Cola** (%d) · steer %d / followUp %d",
+	},
+	MsgQueueItem: {
+		LangEnglish:            "#%d · %s\n\n%s",
+		LangChinese:            "#%d · %s\n\n%s",
+		LangTraditionalChinese: "#%d · %s\n\n%s",
+		LangJapanese:           "#%d · %s\n\n%s",
+		LangSpanish:            "#%d · %s\n\n%s",
+	},
+	MsgQueueHint: {
+		LangEnglish:            "/queue get <n> · del <n> · steer <n> · followup <n> · clear",
+		LangChinese:            "/queue get <n> · del <n> · steer <n> · followup <n> · clear",
+		LangTraditionalChinese: "/queue get <n> · del <n> · steer <n> · followup <n> · clear",
+		LangJapanese:           "/queue get <n> · del <n> · steer <n> · followup <n> · clear",
+		LangSpanish:            "/queue get <n> · del <n> · steer <n> · followup <n> · clear",
+	},
+	MsgQueueItemNotFound: {
+		LangEnglish:            "No such queue item: %s（the queue may have changed — run /queue again）",
+		LangChinese:            "队列里没有这条消息：%s（队列可能已变化，请重新 /queue）",
+		LangTraditionalChinese: "佇列裡沒有這則訊息：%s（佇列可能已變化，請重新 /queue）",
+		LangJapanese:           "そのキュー項目はありません: %s（キューが変わった可能性があります。もう一度 /queue）",
+		LangSpanish:            "No existe ese elemento en la cola: %s (la cola puede haber cambiado; ejecuta /queue otra vez)",
+	},
+	MsgQueueRemoved: {
+		LangEnglish:            "Removed #%d (%s).",
+		LangChinese:            "已删除 #%d（%s）。",
+		LangTraditionalChinese: "已刪除 #%d（%s）。",
+		LangJapanese:           "#%d（%s）を削除しました。",
+		LangSpanish:            "Eliminado #%d (%s).",
+	},
+	MsgQueueSteered: {
+		LangEnglish:            "Sent to the running turn (steer).",
+		LangChinese:            "已作为 steer 注入当前轮。",
+		LangTraditionalChinese: "已作為 steer 注入目前這一輪。",
+		LangJapanese:           "実行中のターンに steer として送信しました。",
+		LangSpanish:            "Enviado al turno en curso (steer).",
+	},
+	MsgQueueConverted: {
+		LangEnglish:            "Converted to %s.",
+		LangChinese:            "已转为 %s。",
+		LangTraditionalChinese: "已轉為 %s。",
+		LangJapanese:           "%s に変換しました。",
+		LangSpanish:            "Convertido a %s.",
+	},
+	MsgQueueCleared: {
+		LangEnglish:            "Cleared %d queued message(s).",
+		LangChinese:            "已清空 %d 条排队消息。",
+		LangTraditionalChinese: "已清空 %d 則排隊訊息。",
+		LangJapanese:           "キュー内の %d 件をクリアしました。",
+		LangSpanish:            "Se vaciaron %d mensaje(s) en cola.",
+	},
+	MsgQueueUsage: {
+		LangEnglish:            "Usage: /queue [list | get <n|id> | del <n|id> | clear | steer <n|id> | followup <n|id>]",
+		LangChinese:            "用法：/queue [list | get <n|id> | del <n|id> | clear | steer <n|id> | followup <n|id>]",
+		LangTraditionalChinese: "用法：/queue [list | get <n|id> | del <n|id> | clear | steer <n|id> | followup <n|id>]",
+		LangJapanese:           "使い方：/queue [list | get <n|id> | del <n|id> | clear | steer <n|id> | followup <n|id>]",
+		LangSpanish:            "Uso: /queue [list | get <n|id> | del <n|id> | clear | steer <n|id> | followup <n|id>]",
+	},
+	MsgSessionResumeFailedFresh: {
+		LangEnglish:            "The previous session could not be resumed (%s) — a new session was started.",
+		LangChinese:            "上一个会话无法恢复（%s）——已新建会话。",
+		LangTraditionalChinese: "上一個會話無法恢復（%s）——已新建會話。",
+		LangJapanese:           "前回のセッションを復元できませんでした（%s）。新しいセッションを開始しました。",
+		LangSpanish:            "No se pudo reanudar la sesión anterior (%s); se inició una nueva.",
+	},
+	MsgQueuedNotice: {
+		LangEnglish:            "Queued (the current turn is still running) — %d follow-up message(s). Use /queue to manage.",
+		LangChinese:            "已排队（当前轮还没结束）—— 队列中 %d 条 followUp。用 /queue 管理。",
+		LangTraditionalChinese: "已排隊（目前這一輪還沒結束）—— 佇列中 %d 則 followUp。用 /queue 管理。",
+		LangJapanese:           "キューに追加しました（現在のターンが実行中）—— followUp %d 件。/queue で管理できます。",
+		LangSpanish:            "En cola (el turno actual sigue en curso) — %d mensaje(s) de seguimiento. Usa /queue para gestionar.",
+	},
 	MsgCompressNotSupported: {
 		LangEnglish:            "This agent does not support context compression.",
 		LangChinese:            "当前 Agent 不支持上下文压缩。可以使用 `/new` 开始新会话。",
@@ -3979,6 +4084,13 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "向正在執行的任務追加補充資訊",
 		LangJapanese:           "実行中のタスクに補足情報を送信",
 		LangSpanish:            "Enviar un P.S. a la tarea en curso",
+	},
+	MsgBuiltinCmdQueue: {
+		LangEnglish:            "Inspect/edit the running queue (list·get·del·clear·steer·followup)",
+		LangChinese:            "查看/管理排队消息（list·get·del·clear·steer·followup）",
+		LangTraditionalChinese: "查看/管理排隊訊息（list·get·del·clear·steer·followup）",
+		LangJapanese:           "実行待ちキューを確認・編集（list·get·del·clear·steer·followup）",
+		LangSpanish:            "Ver/editar la cola (list·get·del·clear·steer·followup)",
 	},
 	MsgDiffEmpty: {
 		LangEnglish:            "No diff — clean working tree (or no changes vs `%s`).",

@@ -4805,6 +4805,10 @@ func (e *Engine) getOrCreateInteractiveStateWith(sessionKey string, p Platform, 
 			// write the new ID, matching the relay fallback at line 12640.
 			session.SetAgentSessionID("", agent.Name())
 			sessions.Save()
+			// Tell the user: silently replacing a conversation with a fresh
+			// session is the worst outcome (pi-web: /switch to a session owned
+			// by another pi process, or a deleted transcript).
+			e.send(p, replyCtx, fmt.Sprintf(e.i18n.T(MsgSessionResumeFailedFresh), shortResumeError(err)))
 			startAt = time.Now()
 			agentSession, err = agent.StartSession(e.ctx, "")
 			startElapsed = time.Since(startAt)
@@ -5998,6 +6002,29 @@ func (e *Engine) processInteractiveEvents(state *interactiveState, session *Sess
 		case err := <-pendingSend:
 			pendingSend = nil
 			if err != nil {
+				// Busy backend (pi-web): the message was parked in its follow-up
+				// queue instead of starting a turn. Reply a notice and KEEP the
+				// event loop alive — the queued turn streams its answer through
+				// the same ACP connection when it starts, so the chat still gets
+				// the reply (and /queue can inspect/edit the queue meanwhile).
+				if queued, ok := asQueuedError(err); ok {
+					state.mu.Lock()
+					pq := state.platform
+					state.mu.Unlock()
+					slog.Info("prompt queued by backend", "session_key", sessionKey, "follow_ups", queued.FollowUps)
+					// The queued turn is owned by the backend now (pi-web's queue
+					// panel mirrors it); this IM turn ends here with a notice
+					// instead of a JSON-RPC error. Ending the loop also avoids
+					// waiting on events this connection will never see (e.g. the
+					// message was removed from the queue).
+					sp.discard()
+					if stopTyping != nil {
+						stopTyping()
+						stopTyping = nil
+					}
+					e.send(pq, replyCtx, fmt.Sprintf(e.i18n.T(MsgQueuedNotice), queued.FollowUps))
+					return
+				}
 				slog.Error("failed to send prompt", "error", err, "session_key", sessionKey)
 				sp.discard()
 				if stopTyping != nil {
@@ -7662,6 +7689,7 @@ var builtinCommands = []struct {
 	{[]string{"timer", "at", "remind"}, "timer"},
 	{[]string{"heartbeat", "hb"}, "heartbeat"},
 	{[]string{"compress", "compact"}, "compress"},
+	{[]string{"queue", "pending"}, "queue"},
 	{[]string{"stop"}, "stop"},
 	{[]string{"cancel"}, "cancel"},
 	{[]string{"help"}, "help"},
@@ -7922,6 +7950,8 @@ func (e *Engine) handleCommand(p Platform, msg *Message, raw string) bool {
 		e.cmdHeartbeat(p, msg, args)
 	case "compress":
 		e.cmdCompress(p, msg)
+	case "queue":
+		e.cmdQueue(p, msg, args)
 	case "stop":
 		e.cmdStop(p, msg)
 	case "cancel":
@@ -10876,6 +10906,7 @@ func helpCardGroups() []helpCardGroup {
 				{command: "/alias", action: "nav:/alias"},
 				{command: "/skills", action: "nav:/skills"},
 				{command: "/compress", action: "cmd:/compress"},
+				{command: "/queue", action: "cmd:/queue"},
 				{command: "/stop", action: "act:/stop"},
 				{command: "/ps", action: "cmd:/ps"},
 			},
@@ -11864,6 +11895,197 @@ normalCleanup:
 	})
 
 	return true
+}
+
+// shortResumeError trims a backend resume failure to one readable line.
+func shortResumeError(err error) string {
+	if err == nil {
+		return ""
+	}
+	msg := strings.ReplaceAll(err.Error(), "\n", " ")
+	if r := []rune(msg); len(r) > 160 {
+		msg = string(r[:160]) + "…"
+	}
+	return msg
+}
+
+// asQueuedError unwraps a backend "parked in the queue" result.
+func asQueuedError(err error) (*QueuedError, bool) {
+	var qe *QueuedError
+	if errors.As(err, &qe) {
+		return qe, true
+	}
+	if errors.Is(err, ErrQueued) {
+		return &QueuedError{}, true
+	}
+	return nil, false
+}
+
+// cmdQueue inspects and edits the agent's streaming queue
+// (/queue list|get|del|clear|steer|followup). Implemented by backends that
+// expose a queue (currently piweb over ACP `_pi/queue`); everything else gets a
+// plain "not supported" reply.
+func (e *Engine) cmdQueue(p Platform, msg *Message, args []string) {
+	agent, _, _, err := e.commandContext(p, msg)
+	if err != nil {
+		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
+		return
+	}
+	qm, ok := agent.(QueueManager)
+	if !ok {
+		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgQueueNotSupported))
+		return
+	}
+	action := "list"
+	rest := args
+	if len(args) > 0 {
+		action = strings.ToLower(strings.TrimSpace(args[0]))
+		rest = args[1:]
+	}
+	// Accept both `/queue get 2` and `/queue 2` (number = get).
+	if _, err := strconv.Atoi(action); err == nil {
+		rest = args
+		action = "get"
+	}
+	if action == "ls" {
+		action = "list"
+	}
+	if action == "delete" || action == "rm" || action == "remove" {
+		action = "del"
+	}
+	if action == "follow-up" || action == "follow_up" || action == "followUp" {
+		action = "followup"
+	}
+
+	ctx := e.ctx
+	switch action {
+	case "list":
+		items, err := qm.ListQueue(ctx)
+		if err != nil {
+			e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
+			return
+		}
+		e.reply(p, msg.ReplyCtx, e.renderQueue(items))
+	case "get", "del", "steer", "followup":
+		items, err := qm.ListQueue(ctx)
+		if err != nil {
+			e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
+			return
+		}
+		item, ok := matchQueueItem(items, rest)
+		if !ok {
+			e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueItemNotFound, strings.Join(rest, " ")))
+			return
+		}
+		if action == "get" {
+			e.reply(p, msg.ReplyCtx, e.renderQueueItem(item))
+			return
+		}
+		var next []QueueItem
+		switch action {
+		case "del":
+			next, err = qm.RemoveQueueItem(ctx, item)
+			if err == nil {
+				e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueRemoved, item.Kind, item.Index)+"\n"+e.renderQueue(next))
+				return
+			}
+		case "steer":
+			next, err = qm.SteerQueueItem(ctx, item)
+			if err == nil {
+				e.reply(p, msg.ReplyCtx, e.i18n.T(MsgQueueSteered)+"\n"+e.renderQueue(next))
+				return
+			}
+		case "followup":
+			target := "followUp"
+			if item.Kind == "followUp" {
+				target = "steer"
+			}
+			next, err = qm.ConvertQueueItem(ctx, item, target)
+			if err == nil {
+				e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueConverted, target)+"\n"+e.renderQueue(next))
+				return
+			}
+		}
+		e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
+	case "clear":
+		n, items, err := qm.ClearQueue(ctx)
+		if err != nil {
+			e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
+			return
+		}
+		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueCleared, n)+"\n"+e.renderQueue(items))
+	default:
+		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgQueueUsage))
+	}
+}
+
+// matchQueueItem resolves `<n>` (1-based flat index) or an id prefix.
+func matchQueueItem(items []QueueItem, args []string) (QueueItem, bool) {
+	if len(args) == 0 {
+		return QueueItem{}, false
+	}
+	q := strings.TrimSpace(args[0])
+	if n, err := strconv.Atoi(q); err == nil {
+		return FindQueueItemByIndex(items, n)
+	}
+	for _, it := range items {
+		if it.ID != "" && strings.HasPrefix(it.ID, q) {
+			return it, true
+		}
+	}
+	return QueueItem{}, false
+}
+
+// FindQueueItemByIndex resolves a 1-based flat index (steering first).
+func FindQueueItemByIndex(items []QueueItem, n int) (QueueItem, bool) {
+	for _, it := range items {
+		if it.Index == n {
+			return it, true
+		}
+	}
+	return QueueItem{}, false
+}
+
+func (e *Engine) renderQueue(items []QueueItem) string {
+	if len(items) == 0 {
+		return e.i18n.T(MsgQueueEmpty)
+	}
+	steer, follow := 0, 0
+	var sb strings.Builder
+	for _, it := range items {
+		if it.Kind == "steer" {
+			steer++
+		} else {
+			follow++
+		}
+	}
+	sb.WriteString(e.i18n.Tf(MsgQueueTitle, len(items), steer, follow))
+	sb.WriteString("\n")
+	for _, it := range items {
+		mark := "⏬"
+		if it.Kind == "steer" {
+			mark = "⬆"
+		}
+		if it.HasImages {
+			mark += "🖼"
+		}
+		text := strings.Join(strings.Fields(it.Text), " ")
+		if r := []rune(text); len(r) > 40 {
+			text = string(r[:40]) + "…"
+		}
+		sb.WriteString(fmt.Sprintf("%d. %s %s\n", it.Index, mark, text))
+	}
+	sb.WriteString("\n")
+	sb.WriteString(e.i18n.T(MsgQueueHint))
+	return sb.String()
+}
+
+func (e *Engine) renderQueueItem(it QueueItem) string {
+	text := it.Text
+	if r := []rune(text); len(r) > 1500 {
+		text = string(r[:1500]) + "…"
+	}
+	return e.i18n.Tf(MsgQueueItem, it.Index, it.Kind, text)
 }
 
 func (e *Engine) cmdCompress(p Platform, msg *Message) {
