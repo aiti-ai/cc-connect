@@ -167,7 +167,9 @@ let deleteFailed = 0;
 for (const a of await listAttachments()) {
   const f = files.find((x) => x.name === a.name);
   if (!f) continue;
-  if (Number(a.size) === f.size) {
+  // checksums.txt is tiny and easy to keep stale (same size, different hashes
+  // between two builds), so it is always rewritten.
+  if (Number(a.size) === f.size && f.name !== "checksums.txt") {
     alreadyThere.add(f.name);
     console.log(`[gitee] up to date: ${f.name}`);
     continue;
