@@ -177,7 +177,12 @@ async function uploadOne(f) {
       const form = new FormData();
       form.append("access_token", TOKEN);
       form.append("file", new Blob([readFileSync(f.path)]), f.name);
-      const r = await api(`/releases/${rel.id}/attach_files`, { method: "POST", body: form });
+      const r = await api(`/releases/${rel.id}/attach_files`, {
+        method: "POST",
+        body: form,
+        // Cross-border uploads can stall forever without a deadline.
+        signal: AbortSignal.timeout(180_000),
+      });
       const d = await r.json().catch(() => ({}));
       if (r.ok && d.name === f.name) {
         console.log("ok");

@@ -146,6 +146,10 @@ jobs:
   gitee-mirror:
     needs: github-release
     runs-on: ubuntu-latest
+    # Cross-border uploads to Gitee stall often enough that this must never hold
+    # the GitHub release hostage: the release above is the source of truth and
+    # the mirror can be re-run any time (see FORK.md, local command).
+    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
         with:
@@ -162,6 +166,7 @@ jobs:
           path: dist
 
       - name: Mirror release assets to Gitee
+        timeout-minutes: 20
         env:
           GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
