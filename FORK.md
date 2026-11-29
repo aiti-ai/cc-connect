@@ -1,0 +1,62 @@
+# Fork release line (`aiti/release`)
+
+This repository is a fork of [chenhg5/cc-connect](https://github.com/chenhg5/cc-connect).
+`main` mirrors upstream. **`aiti/release`** is our release branch: upstream `main`
+plus a small set of patches that upstream has not released yet.
+
+What the branch adds on top of upstream:
+
+- `piweb` agent (`agent/piweb`) — dials a pi-web ACP endpoint over a Unix socket
+  or TCP, so a pi-web session needs no connector subprocess.
+- `api_addr` — optional TCP transport for the internal API server (the default
+  Unix socket stays the default).
+- web UI — mobile off-canvas sidebar.
+
+Everything else is upstream code, kept in sync by rebasing onto `origin/main`.
+
+## Versioning
+
+Tags look like `v<upstream-stable>-aiti.<n>` (e.g. `v1.5.4-aiti.1`). `<n>` bumps
+for every build on the same upstream base. Upstream tags are ignored by the
+release workflow — it only builds `v*-aiti.*`.
+
+## Building and publishing a release
+
+```bash
+git tag v1.5.4-aiti.2
+git push origin v1.5.4-aiti.2
+```
+
+`.github/workflows/fork-release.yml` then:
+
+1. builds the web assets and runs `make test-release-local`,
+2. runs `make release-fork VERSION=<tag>` — six platforms, archives + checksums,
+3. publishes a GitHub Release with those archives,
+4. mirrors the same assets into the Gitee repository (`.github/gitee-mirror.mjs`),
+   keeping the three newest releases to stay inside the release quota.
+
+`release-fork` pins the binary's self-update sources to this repository
+(`-X main.githubRepo`, `-X …/core.updateRepo`), so `cc-connect update` never
+replaces a build from this branch with an upstream one. A plain `make build`
+keeps the stock upstream behaviour.
+
+Requires the repository secret `GITEE_TOKEN` for the mirror job.
+
+## Installing
+
+- **aiti-channels** (the pi-web extension): its install/update action resolves
+  the newest release of this repository — GitHub first, the Gitee mirror as the
+  fallback — and downloads `cc-connect-<tag>-<os>-<arch>.tar.gz|zip`.
+- **Manual**: download the archive for your platform from the release and verify
+  it against `checksums.txt`.
+
+## Syncing with upstream
+
+```bash
+git fetch origin
+git switch aiti/release
+git rebase origin/main     # keep the patch commits on top
+```
+
+When the patches land upstream and upstream ships a release, this branch is no
+longer needed: stop tagging it, and point installers back at upstream.

@@ -1,0 +1,183 @@
+name: Fork Release
+
+# Tag-driven release pipeline for this fork line.
+#
+#   git tag v1.5.4-aiti.1 && git push origin v1.5.4-aiti.1
+#
+# Builds every release platform, publishes a GitHub Release with the archives
+# (what installers download), then mirrors the same assets to the Gitee
+# repository so downloads are fast from mainland China.
+#
+# Only tags matching v<version>-aiti.<n> trigger this workflow, so upstream
+# tags pulled into the fork never publish anything by accident.
+
+on:
+  push:
+    tags:
+      - 'v*-aiti.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing tag to (re)publish, e.g. v1.5.4-aiti.1'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fork-release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  GITEE_REPO: aiti-ai/cc-connect
+  PRUNE_KEEP: '3'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'pnpm'
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build web assets
+        working-directory: web
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+
+      - name: Release gate (deterministic, no credentials)
+        run: make test-release-local
+
+      - name: Build release artifacts
+        run: make release-fork VERSION="${TAG}"
+
+      - name: Verify the built binary reports the tag
+        run: |
+          set -euo pipefail
+          got=$("dist/cc-connect-${TAG}-linux-amd64" --version | head -n 1)
+          echo "reported: $got"
+          [ "$got" = "cc-connect ${TAG}" ] || { echo "version mismatch: expected 'cc-connect ${TAG}'" >&2; exit 1; }
+
+      - name: Upload archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          if-no-files-found: error
+          path: |
+            dist/cc-connect-${{ env.TAG }}-*.tar.gz
+            dist/cc-connect-${{ env.TAG }}-*.zip
+            dist/checksums.txt
+
+  github-release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Compose release notes
+        run: |
+          set -euo pipefail
+          base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude 'v*-aiti.*' "$TAG"^ 2>/dev/null || echo "upstream main")
+          {
+            echo "Fork build of cc-connect **${TAG}** (upstream base: ${base})."
+            echo
+            echo "This line carries local patches that upstream has not released yet:"
+            echo
+            echo "- \`piweb\` agent: ACP over a Unix socket / TCP, no connector subprocess"
+            echo "- \`api_addr\`: optional TCP transport for the internal API server"
+            echo "- web UI: mobile off-canvas sidebar"
+            echo
+            echo "Installers that track this repository pick the newest release automatically;"
+            echo "otherwise download the archive for your platform and see \`checksums.txt\`."
+            echo
+            prev=$(git describe --tags --abbrev=0 --match 'v*-aiti.*' "$TAG"^ 2>/dev/null || true)
+            if [ -n "$prev" ]; then
+              echo "### Changes since ${prev}"
+              echo
+              echo '```'
+              git log --no-merges --pretty='%h %s' "${prev}..${TAG}"
+              echo '```'
+            fi
+          } > notes.md
+          cat notes.md
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(dist/*.tar.gz dist/*.zip dist/checksums.txt)
+          ((${#assets[@]} > 0)) || { echo "no assets to publish" >&2; exit 1; }
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --notes-file notes.md
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            gh release create "$TAG" "${assets[@]}" --title "$TAG" --notes-file notes.md
+          fi
+
+  gitee-mirror:
+    needs: github-release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.inputs.tag && format('refs/tags/{0}', github.event.inputs.tag) || github.ref }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+
+      - name: Mirror release assets to Gitee
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node .github/gitee-mirror.mjs \
+            --tag "$TAG" \
+            --assets-dir dist \
+            --repo "${{ github.repository }}" \
+            --gitee "$GITEE_REPO" \
+            --prune "$PRUNE_KEEP"
+
+      - name: Refresh the Gitee source snapshot (best effort)
+        continue-on-error: true
+        env:
+          GITEE_TOKEN: ${{ secrets.GITEE_TOKEN }}
+        run: |
+          set -euo pipefail
+          git push --force "https://oauth2:${GITEE_TOKEN}@gitee.com/${GITEE_REPO}.git" \
+            "HEAD:refs/heads/main" "refs/tags/${TAG}"
