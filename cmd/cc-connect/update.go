@@ -17,12 +17,21 @@ import (
 	"time"
 )
 
-const (
-	githubRepo   = "chenhg5/cc-connect"
+// Release source repos and the URLs derived from them. These are vars (not
+// consts) on purpose: a downstream build can point its self-update at its own
+// releases with
+//
+//	go build -ldflags "-X main.githubRepo=<owner>/<repo> -X main.giteeRepo=<owner>/<repo>"
+//
+// The defaults below keep the stock behaviour.
+var (
+	githubRepo = "chenhg5/cc-connect"
+	giteeRepo  = "cg33/cc-connect"
+
 	githubAPI    = "https://api.github.com/repos/" + githubRepo + "/releases/latest"
 	githubAllAPI = "https://api.github.com/repos/" + githubRepo + "/releases"
 	downloadBase = "https://github.com/" + githubRepo + "/releases/download"
-	giteeAPI     = "https://gitee.com/api/v5/repos/cg33/cc-connect/releases/latest"
+	giteeAPI     = "https://gitee.com/api/v5/repos/" + giteeRepo + "/releases/latest"
 )
 
 // cachedLatestVersion 缓存最新版本信息，避免频繁请求API

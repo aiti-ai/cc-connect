@@ -19,11 +19,20 @@ import (
 	"time"
 )
 
-const (
-	githubReleasesAPI = "https://api.github.com/repos/chenhg5/cc-connect/releases"
-	giteeReleasesAPI  = "https://gitee.com/api/v5/repos/cg33/cc-connect/releases"
-	githubDownload    = "https://github.com/chenhg5/cc-connect/releases/download"
-	giteeDownload     = "https://gitee.com/cg33/cc-connect/releases/download"
+// Release source repos and the URLs derived from them. Vars (not consts) so a
+// downstream build can repoint the updater with
+//
+//	go build -ldflags "-X github.com/chenhg5/cc-connect/core.updateRepo=<owner>/<repo> -X github.com/chenhg5/cc-connect/core.updateGiteeRepo=<owner>/<repo>"
+//
+// Defaults are unchanged, so a plain `go build` behaves exactly like before.
+var (
+	updateRepo      = "chenhg5/cc-connect"
+	updateGiteeRepo = "cg33/cc-connect"
+
+	githubReleasesAPI = "https://api.github.com/repos/" + updateRepo + "/releases"
+	giteeReleasesAPI  = "https://gitee.com/api/v5/repos/" + updateGiteeRepo + "/releases"
+	githubDownload    = "https://github.com/" + updateRepo + "/releases/download"
+	giteeDownload     = "https://gitee.com/" + updateGiteeRepo + "/releases/download"
 )
 
 type ReleaseInfo struct {
