@@ -12177,7 +12177,7 @@ func (e *Engine) cmdQueue(p Platform, msg *Message, args []string) {
 		case "del":
 			next, err = qm.RemoveQueueItem(ctx, item)
 			if err == nil {
-				e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueRemoved, item.Kind, item.Index)+"\n"+renderNext())
+				e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueRemoved, item.Index, item.Kind)+"\n"+renderNext())
 				return
 			}
 		case "steer":

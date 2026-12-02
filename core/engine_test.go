@@ -18105,6 +18105,11 @@ func TestCmdQueue_MutationsCallBackend(t *testing.T) {
 	if a.remove != 1 || len(a.items) != 1 {
 		t.Fatalf("del: remove=%d items=%d", a.remove, len(a.items))
 	}
+	// Pin the notice format arg order: MsgQueueRemoved is "Removed #%d (%s)."
+	// — (index, kind); the pre-2026-12-02 order rendered %!d(string=…).
+	if sent := strings.Join(p.getSent(), "\n"); !strings.Contains(sent, "Removed #1 (steer).") {
+		t.Fatalf("del notice format wrong:\n%s", sent)
+	}
 	e.cmdQueue(p, msg(), []string{"steer", "1"})
 	if a.steer != 1 || len(a.items) != 0 {
 		t.Fatalf("steer: steer=%d items=%d", a.steer, len(a.items))
