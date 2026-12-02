@@ -499,6 +499,19 @@ type QueueManager interface {
 	ClearQueue(ctx context.Context) (int, []QueueItem, error)
 }
 
+// QueueAdder is an optional capability for agents whose backend can park a
+// busy-arrived message in its OWN follow-up queue (pi-web via ACP `_pi/queue`
+// add). The engine's busy path forwards to it instead of parking the message
+// in the engine-local pending queue, so /queue and the backend's queue panel
+// see the same entries. Implementations must serialize attachments into the
+// prompt text exactly like Send does (SaveFilesToDisk / AppendFileRefs /
+// image path refs) — the backend queue only carries text. Returning an error
+// makes the engine fall back to the local pending queue (message is never
+// lost).
+type QueueAdder interface {
+	AddQueueItem(ctx context.Context, text, messageID string, images []ImageAttachment, files []FileAttachment) error
+}
+
 // HistoryProvider is an optional interface for agents that can retrieve
 // conversation history from their backend session files.
 type HistoryProvider interface {

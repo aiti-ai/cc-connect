@@ -3381,8 +3381,34 @@ func (e *Engine) handleMessage(p Platform, msg *Message) {
 			}
 		}
 		// ── end self-heal; queueing path below is unchanged ────────────────
-		// Session is busy — try to queue the message for the running turn
-		// so the agent processes it immediately after the current turn ends.
+		// Session is busy — deliver the message by backend capability. A race
+		// guard first: the drain loop in processInteractiveMessageWith may have
+		// just finished (session unlocked) between our TryLock failure and here;
+		// a free lock means this message runs as a foreground turn right away.
+		if g, ok := session.TryLock(); ok {
+			lockGen = g
+			goto sessionLocked
+		}
+		// QueueAdder backend (e.g. pi-web): forward into the BACKEND follow-up
+		// queue so /queue and the backend's own queue panel see the same entry;
+		// the queued turn's reply is relayed by the unsolicited reader. The
+		// capability lives on the live agent session (acpSession), reached via
+		// the interactive state. Falls back to the local pending queue when
+		// the forward fails.
+		var queueAdder QueueAdder
+		if st != nil {
+			st.mu.Lock()
+			sess := st.agentSession
+			st.mu.Unlock()
+			if sess != nil {
+				queueAdder, _ = sess.(QueueAdder)
+			}
+		}
+		if queueAdder != nil && e.forwardToBackendQueue(queueAdder, p, msg, interactiveKey) {
+			return
+		}
+		// No QueueAdder (or forward failed) — park in the engine-local pending
+		// queue so the agent processes it immediately after the current turn ends.
 		if e.queueMessageForBusySession(p, msg, interactiveKey) {
 			// Race guard: the drain loop in processInteractiveMessageWith may
 			// have just finished (session unlocked) between our TryLock failure
@@ -11925,14 +11951,129 @@ func asQueuedError(err error) (*QueuedError, bool) {
 // (/queue list|get|del|clear|steer|followup). Implemented by backends that
 // expose a queue (currently piweb over ACP `_pi/queue`); everything else gets a
 // plain "not supported" reply.
+// backendQueueForwardTimeout bounds one AddQueueItem forward (+ optional
+// depth probe). Local socket round-trips; anything slower is a broken backend
+// and the message falls back to the local pending queue.
+const backendQueueForwardTimeout = 8 * time.Second
+
+// forwardToBackendQueue hands a busy-arrived message to a QueueAdder backend
+// so it parks in the BACKEND's follow-up queue (pi-web): /queue and the
+// backend's queue panel then see the same entry, and the queued turn's reply
+// is relayed by the interactiveState's unsolicited reader. Returns false when
+// the forward failed — the caller falls back to the engine-local pending
+// queue (the message is never lost).
+func (e *Engine) forwardToBackendQueue(qa QueueAdder, p Platform, msg *Message, interactiveKey string) bool {
+	ctx, cancel := context.WithTimeout(e.ctx, backendQueueForwardTimeout)
+	defer cancel()
+	if err := qa.AddQueueItem(ctx, msg.Content, msg.MessageID, msg.Images, msg.Files); err != nil {
+		slog.Warn("backend queue forward failed; falling back to local pending queue",
+			"session_key", msg.SessionKey, "interactive_key", interactiveKey, "error", err)
+		return false
+	}
+	depth := 0
+	if qm, ok := qa.(QueueManager); ok {
+		pctx, pcancel := context.WithTimeout(e.ctx, backendQueueForwardTimeout)
+		if items, err := qm.ListQueue(pctx); err == nil {
+			depth = len(items)
+		}
+		pcancel()
+	}
+	e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgQueuedNotice), depth))
+	return true
+}
+
+// queueInteractiveKeyFor resolves the interactive key for msg with the
+// multi-workspace suffix-scan fallback (same as cmdCompress).
+func (e *Engine) queueInteractiveKeyFor(msg *Message) string {
+	iKey := e.interactiveKeyForSessionKey(msg.SessionKey)
+	e.interactiveMu.Lock()
+	_, ok := e.interactiveStates[iKey]
+	e.interactiveMu.Unlock()
+	if !ok {
+		if found := e.findInteractiveKeyForSession(msg.SessionKey); found != "" {
+			iKey = found
+		}
+	}
+	return iKey
+}
+
+// localPendingQueueItems snapshots the engine's own busy-parked messages for
+// iKey as QueueItems (Kind "local"). These never reach the backend queue —
+// the drain loop sends them as plain prompts once the current turn ends —
+// so /queue must surface them separately or IM users see an empty queue
+// while messages are actually waiting.
+func (e *Engine) localPendingQueueItems(iKey string) []QueueItem {
+	e.interactiveMu.Lock()
+	state, hasState := e.interactiveStates[iKey]
+	e.interactiveMu.Unlock()
+	if !hasState || state == nil {
+		return nil
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	out := make([]QueueItem, 0, len(state.pendingMessages))
+	for i, qm := range state.pendingMessages {
+		out = append(out, QueueItem{
+			Index:     i + 1,
+			Kind:      "local",
+			Text:      qm.content,
+			ID:        qm.messageID,
+			HasImages: len(qm.images) > 0,
+		})
+	}
+	return out
+}
+
+// removeLocalPendingMessage drops one busy-parked message (by message id) —
+// /queue del <n> on a local entry: it will never be sent.
+func (e *Engine) removeLocalPendingMessage(iKey, messageID string) bool {
+	e.interactiveMu.Lock()
+	state, hasState := e.interactiveStates[iKey]
+	e.interactiveMu.Unlock()
+	if !hasState || state == nil {
+		return false
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	for i, qm := range state.pendingMessages {
+		if qm.messageID == messageID {
+			state.pendingMessages = append(state.pendingMessages[:i], state.pendingMessages[i+1:]...)
+			return true
+		}
+	}
+	return false
+}
+
+// clearLocalPendingMessages drops every busy-parked message for iKey
+// (/queue clear clears both the local and the backend queue). Returns the
+// number of dropped entries.
+func (e *Engine) clearLocalPendingMessages(iKey string) int {
+	e.interactiveMu.Lock()
+	state, hasState := e.interactiveStates[iKey]
+	e.interactiveMu.Unlock()
+	if !hasState || state == nil {
+		return 0
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	n := len(state.pendingMessages)
+	state.pendingMessages = nil
+	return n
+}
+
 func (e *Engine) cmdQueue(p Platform, msg *Message, args []string) {
 	agent, _, _, err := e.commandContext(p, msg)
 	if err != nil {
 		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgWsResolutionError, err))
 		return
 	}
-	qm, ok := agent.(QueueManager)
-	if !ok {
+	qm, hasQM := agent.(QueueManager)
+	// The engine-local pending queue (busy-arrived messages for backends
+	// without their own queue, plus forward-failure fallback) is surfaced
+	// too — /queue works on it even without a QueueManager agent.
+	iKey := e.queueInteractiveKeyFor(msg)
+	local := e.localPendingQueueItems(iKey)
+	if !hasQM && len(local) == 0 {
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgQueueNotSupported))
 		return
 	}
@@ -11958,23 +12099,61 @@ func (e *Engine) cmdQueue(p Platform, msg *Message, args []string) {
 	}
 
 	ctx := e.ctx
+	// Merged view: local parked entries first (they are delivered first),
+	// then the backend queue. Backend indices shift by len(local); backend
+	// mutations address by id/kind so the shift is display-only.
+	var backend []QueueItem
+	if hasQM {
+		backend, err = qm.ListQueue(ctx)
+		if err != nil {
+			e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
+			return
+		}
+		for i := range backend {
+			backend[i].Index += len(local)
+		}
+	}
+	items := make([]QueueItem, 0, len(local)+len(backend))
+	items = append(items, local...)
+	items = append(items, backend...)
+
 	switch action {
 	case "list":
-		items, err := qm.ListQueue(ctx)
-		if err != nil {
-			e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
-			return
-		}
 		e.reply(p, msg.ReplyCtx, e.renderQueue(items))
 	case "get", "del", "steer", "followup":
-		items, err := qm.ListQueue(ctx)
-		if err != nil {
-			e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
-			return
-		}
 		item, ok := matchQueueItem(items, rest)
 		if !ok {
 			e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueItemNotFound, strings.Join(rest, " ")))
+			return
+		}
+		if item.Kind == "local" {
+			// Engine-local parked entry: no backend involved.
+			if action == "get" {
+				e.reply(p, msg.ReplyCtx, e.renderQueueItem(item))
+				return
+			}
+			if action == "del" {
+				if !e.removeLocalPendingMessage(iKey, item.ID) {
+					e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueItemNotFound, item.ID))
+					return
+				}
+				local = e.localPendingQueueItems(iKey)
+				for i := range backend {
+					backend[i].Index = len(local) + i + 1
+				}
+				merged := make([]QueueItem, 0, len(local)+len(backend))
+				merged = append(merged, local...)
+				merged = append(merged, backend...)
+				e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueLocalRemoved, item.Index)+"\n"+e.renderQueue(merged))
+				return
+			}
+			// steer/followup make no sense for a local entry: it is delivered
+			// automatically in order once the current turn ends.
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgQueueLocalNoMutate))
+			return
+		}
+		if !hasQM {
+			e.reply(p, msg.ReplyCtx, e.i18n.T(MsgQueueNotSupported))
 			return
 		}
 		if action == "get" {
@@ -11982,17 +12161,29 @@ func (e *Engine) cmdQueue(p Platform, msg *Message, args []string) {
 			return
 		}
 		var next []QueueItem
+		// renderNext re-merges the (unchanged) local snapshot with the mutated
+		// backend list; `next` is backend-only and 1-based from the backend, so
+		// its indices shift past the local section.
+		renderNext := func() string {
+			for i := range next {
+				next[i].Index = len(local) + i + 1
+			}
+			merged := make([]QueueItem, 0, len(local)+len(next))
+			merged = append(merged, local...)
+			merged = append(merged, next...)
+			return e.renderQueue(merged)
+		}
 		switch action {
 		case "del":
 			next, err = qm.RemoveQueueItem(ctx, item)
 			if err == nil {
-				e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueRemoved, item.Kind, item.Index)+"\n"+e.renderQueue(next))
+				e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueRemoved, item.Kind, item.Index)+"\n"+renderNext())
 				return
 			}
 		case "steer":
 			next, err = qm.SteerQueueItem(ctx, item)
 			if err == nil {
-				e.reply(p, msg.ReplyCtx, e.i18n.T(MsgQueueSteered)+"\n"+e.renderQueue(next))
+				e.reply(p, msg.ReplyCtx, e.i18n.T(MsgQueueSteered)+"\n"+renderNext())
 				return
 			}
 		case "followup":
@@ -12002,18 +12193,23 @@ func (e *Engine) cmdQueue(p Platform, msg *Message, args []string) {
 			}
 			next, err = qm.ConvertQueueItem(ctx, item, target)
 			if err == nil {
-				e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueConverted, target)+"\n"+e.renderQueue(next))
+				e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueConverted, target)+"\n"+renderNext())
 				return
 			}
 		}
 		e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
 	case "clear":
-		n, items, err := qm.ClearQueue(ctx)
-		if err != nil {
-			e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
-			return
+		localN := e.clearLocalPendingMessages(iKey)
+		var n int
+		var items []QueueItem
+		if hasQM {
+			n, items, err = qm.ClearQueue(ctx)
+			if err != nil {
+				e.reply(p, msg.ReplyCtx, fmt.Sprintf(e.i18n.T(MsgError), err))
+				return
+			}
 		}
-		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueCleared, n)+"\n"+e.renderQueue(items))
+		e.reply(p, msg.ReplyCtx, e.i18n.Tf(MsgQueueCleared, localN+n)+"\n"+e.renderQueue(items))
 	default:
 		e.reply(p, msg.ReplyCtx, e.i18n.T(MsgQueueUsage))
 	}
@@ -12050,18 +12246,47 @@ func (e *Engine) renderQueue(items []QueueItem) string {
 	if len(items) == 0 {
 		return e.i18n.T(MsgQueueEmpty)
 	}
-	steer, follow := 0, 0
-	var sb strings.Builder
+	localN, steer, follow := 0, 0, 0
 	for _, it := range items {
-		if it.Kind == "steer" {
+		switch it.Kind {
+		case "local":
+			localN++
+		case "steer":
 			steer++
-		} else {
+		default:
 			follow++
 		}
 	}
-	sb.WriteString(e.i18n.Tf(MsgQueueTitle, len(items), steer, follow))
-	sb.WriteString("\n")
+	var sb strings.Builder
+	if localN > 0 {
+		// Two-section layout: engine-local parked entries, then the backend
+		// queue (whose title line doubles as the section header).
+		sb.WriteString(e.i18n.Tf(MsgQueueLocalSection, localN))
+		sb.WriteString("\n")
+	} else {
+		sb.WriteString(e.i18n.Tf(MsgQueueTitle, len(items), steer, follow))
+		sb.WriteString("\n")
+	}
+	backendHeaderWritten := false
 	for _, it := range items {
+		if it.Kind == "local" && localN > 0 && !backendHeaderWritten {
+			mark := "⏳"
+			if it.HasImages {
+				mark += "🖼"
+			}
+			text := strings.Join(strings.Fields(it.Text), " ")
+			if r := []rune(text); len(r) > 40 {
+				text = string(r[:40]) + "…"
+			}
+			sb.WriteString(fmt.Sprintf("%d. %s %s\n", it.Index, mark, text))
+			continue
+		}
+		if localN > 0 && !backendHeaderWritten {
+			sb.WriteString("\n")
+			sb.WriteString(e.i18n.Tf(MsgQueueTitle, steer+follow, steer, follow))
+			sb.WriteString("\n")
+			backendHeaderWritten = true
+		}
 		mark := "⏬"
 		if it.Kind == "steer" {
 			mark = "⬆"
@@ -12076,7 +12301,11 @@ func (e *Engine) renderQueue(items []QueueItem) string {
 		sb.WriteString(fmt.Sprintf("%d. %s %s\n", it.Index, mark, text))
 	}
 	sb.WriteString("\n")
-	sb.WriteString(e.i18n.T(MsgQueueHint))
+	if localN > 0 && steer+follow == 0 {
+		sb.WriteString(e.i18n.T(MsgQueueLocalHint))
+	} else {
+		sb.WriteString(e.i18n.T(MsgQueueHint))
+	}
 	return sb.String()
 }
 

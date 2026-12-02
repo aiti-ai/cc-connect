@@ -1157,6 +1157,39 @@ func (s *acpSession) Send(prompt string, messageID string, images []core.ImageAt
 	return nil
 }
 
+// AddQueueItem parks a busy-arrived message in the backend's follow-up queue
+// (pi-web `_pi/queue` add) WITHOUT starting a turn: /queue and pi-web's own
+// queue panel see the same entry, and pi consumes it automatically when the
+// current turn ends. Attachments are serialized into the prompt text exactly
+// like Send (files saved under the workdir, image path refs appended) — the
+// queue only carries text. An error here makes the engine fall back to its
+// local pending queue (e.g. an older ACP server without the add action), so
+// the message is never lost.
+func (s *acpSession) AddQueueItem(ctx context.Context, text, messageID string, images []core.ImageAttachment, files []core.FileAttachment) error {
+	if !s.alive.Load() {
+		return fmt.Errorf("acp: session closed")
+	}
+	s.sendMu.Lock()
+	defer s.sendMu.Unlock()
+	filePaths := core.SaveFilesToDisk(s.workDir, messageID, files)
+	text = core.AppendFileRefs(text, filePaths)
+	text = s.appendImageRefs(text, images)
+	sid := s.currentACPSessionID()
+	if sid == "" {
+		return fmt.Errorf("acp: no agent session id")
+	}
+	res, err := s.tr.call(ctx, "_pi/queue", map[string]any{
+		"sessionId": sid,
+		"action":    "add",
+		"text":      text,
+	})
+	if err != nil {
+		return fmt.Errorf("acp: _pi/queue add: %w", err)
+	}
+	slog.Debug("acp: queue add", "session_id", sid, "response_len", len(res))
+	return nil
+}
+
 func (s *acpSession) appendImageRefs(prompt string, images []core.ImageAttachment) string {
 	attachDir := filepath.Join(s.workDir, ".cc-connect", "attachments")
 	if err := os.MkdirAll(attachDir, 0o755); err != nil {

@@ -18137,6 +18137,173 @@ func TestCmdQueue_UnknownItem(t *testing.T) {
 	}
 }
 
+// --- /queue local pending merge + busy forward (2026-12-02) -----------------
+
+// seedLocalPending parks busy-arrived messages for the interactive key of
+// sessionKey, mimicking queueMessageForBusySession.
+func seedLocalPending(t *testing.T, e *Engine, p Platform, sessionKey string, contents ...string) {
+	t.Helper()
+	iKey := e.interactiveKeyForSessionKey(sessionKey)
+	pms := make([]queuedMessage, 0, len(contents))
+	for i, c := range contents {
+		pms = append(pms, queuedMessage{platform: p, replyCtx: "queued-ctx", content: c, messageID: fmt.Sprintf("local-%d", i+1)})
+	}
+	e.interactiveMu.Lock()
+	e.interactiveStates[iKey] = &interactiveState{pendingMessages: pms}
+	e.interactiveMu.Unlock()
+}
+
+func localPendingCount(e *Engine, sessionKey string) int {
+	return len(e.localPendingQueueItems(e.interactiveKeyForSessionKey(sessionKey)))
+}
+
+func TestCmdQueue_LocalPendingMergedAndIndexed(t *testing.T) {
+	e, _, p := newQueueTestEngine(t)
+	seedLocalPending(t, e, p, "feishu:q1:u1", "local one", "local two")
+	e.cmdQueue(p, &Message{SessionKey: "feishu:q1:u1", ReplyCtx: "ctx"}, nil)
+	sent := strings.Join(p.getSent(), "\n")
+	for _, want := range []string{"Pending local send", "local one", "local two", "steer one", "follow one"} {
+		if !strings.Contains(sent, want) {
+			t.Fatalf("merged list missing %q:\n%s", want, sent)
+		}
+	}
+	// Flat numbering: locals 1..2, backend items shift to 3..4.
+	if !strings.Contains(sent, "3. ⬆ steer one") || !strings.Contains(sent, "4. ⏬ follow one") {
+		t.Fatalf("backend items not renumbered past the local section:\n%s", sent)
+	}
+}
+
+func TestCmdQueue_LocalOnlyListingWithoutQueueManager(t *testing.T) {
+	p := &stubPlatformEngine{n: "plain"}
+	e := NewEngine("test", &stubAgent{}, []Platform{p}, "", LangEnglish)
+	defer e.cancel()
+	seedLocalPending(t, e, p, "feishu:q1:u1", "local one")
+	e.cmdQueue(p, &Message{SessionKey: "feishu:q1:u1", ReplyCtx: "ctx"}, nil)
+	sent := strings.Join(p.getSent(), "\n")
+	if !strings.Contains(sent, "Pending local send") || !strings.Contains(sent, "local one") {
+		t.Fatalf("local-only listing missing:\n%s", sent)
+	}
+	if strings.Contains(sent, "queue management") {
+		t.Fatalf("local pending must not surface as unsupported:\n%s", sent)
+	}
+}
+
+func TestCmdQueue_DelLocalPending(t *testing.T) {
+	e, agent, p := newQueueTestEngine(t)
+	seedLocalPending(t, e, p, "feishu:q1:u1", "local one", "local two")
+	e.cmdQueue(p, &Message{SessionKey: "feishu:q1:u1", ReplyCtx: "ctx"}, []string{"del", "1"})
+	sent := strings.Join(p.getSent(), "\n")
+	if !strings.Contains(sent, "Removed local pending message #1") {
+		t.Fatalf("want local removal notice:\n%s", sent)
+	}
+	if n := localPendingCount(e, "feishu:q1:u1"); n != 1 {
+		t.Fatalf("local pending count = %d, want 1", n)
+	}
+	if agent.remove != 0 {
+		t.Fatalf("backend remove must not be invoked for a local entry")
+	}
+	if !strings.Contains(sent, "local two") {
+		t.Fatalf("remaining entry not rendered:\n%s", sent)
+	}
+}
+
+func TestCmdQueue_SteerOnLocalPendingRejected(t *testing.T) {
+	e, agent, p := newQueueTestEngine(t)
+	seedLocalPending(t, e, p, "feishu:q1:u1", "local one")
+	e.cmdQueue(p, &Message{SessionKey: "feishu:q1:u1", ReplyCtx: "ctx"}, []string{"steer", "1"})
+	sent := strings.Join(p.getSent(), "\n")
+	if !strings.Contains(sent, "don't apply") {
+		t.Fatalf("want no-mutate notice:\n%s", sent)
+	}
+	if agent.steer != 0 {
+		t.Fatalf("backend steer must not be invoked for a local entry")
+	}
+}
+
+func TestCmdQueue_ClearClearsLocalAndBackend(t *testing.T) {
+	e, agent, p := newQueueTestEngine(t)
+	seedLocalPending(t, e, p, "feishu:q1:u1", "local one")
+	e.cmdQueue(p, &Message{SessionKey: "feishu:q1:u1", ReplyCtx: "ctx"}, []string{"clear"})
+	sent := strings.Join(p.getSent(), "\n")
+	if !strings.Contains(sent, "Cleared 3 queued message(s).") {
+		t.Fatalf("want combined clear count (local 1 + backend 2):\n%s", sent)
+	}
+	if n := localPendingCount(e, "feishu:q1:u1"); n != 0 {
+		t.Fatalf("local pending not cleared: %d", n)
+	}
+	if agent.clear != 1 {
+		t.Fatalf("backend clear not invoked")
+	}
+}
+
+// stubQueueAdderSession is a result session that also exposes the QueueAdder
+// capability, recording forwarded texts.
+type stubQueueAdderSession struct {
+	*resultAgentSession
+	added []string
+	err   error
+}
+
+func (s *stubQueueAdderSession) AddQueueItem(_ context.Context, text, _ string, _ []ImageAttachment, _ []FileAttachment) error {
+	if s.err != nil {
+		return s.err
+	}
+	s.added = append(s.added, text)
+	return nil
+}
+
+// busyForwardFixture locks the session and seeds the interactive state so the
+// next handleMessage lands on the busy branch.
+func busyForwardFixture(t *testing.T, sess *stubQueueAdderSession) (*Engine, *stubPlatformEngine, string) {
+	t.Helper()
+	p := &stubPlatformEngine{n: "plain"}
+	e := NewEngine("test", &resultAgent{session: sess}, []Platform{p}, "", LangEnglish)
+	t.Cleanup(e.cancel)
+	key := "plain:chat:fwd"
+	session := e.sessions.GetOrCreateActive(key)
+	if _, ok := session.TryLock(); !ok {
+		t.Fatal("failed to mark the old turn busy")
+	}
+	e.interactiveMu.Lock()
+	e.interactiveStates[e.interactiveKeyForSessionKey(key)] = &interactiveState{
+		agentSession: sess, busySession: session, platform: p, replyCtx: "ctx",
+	}
+	e.interactiveMu.Unlock()
+	return e, p, key
+}
+
+func TestBusyForward_QueueAdderSessionReceivesMessage(t *testing.T) {
+	sess := &stubQueueAdderSession{resultAgentSession: newResultAgentSession("")}
+	e, p, key := busyForwardFixture(t, sess)
+	e.handleMessage(p, &Message{SessionKey: key, ReplyCtx: "ctx", Content: "hello", MessageID: "m1"})
+	if len(sess.added) != 1 || sess.added[0] != "hello" {
+		t.Fatalf("backend queue add not called: %v", sess.added)
+	}
+	if n := localPendingCount(e, key); n != 0 {
+		t.Fatalf("message must not be parked locally when forwarding succeeds: %d", n)
+	}
+	sent := strings.Join(p.getSent(), "\n")
+	if !strings.Contains(sent, "Queued (the current turn is still running)") {
+		t.Fatalf("want backend queued notice:\n%s", sent)
+	}
+}
+
+func TestBusyForward_FailureFallsBackToLocalQueue(t *testing.T) {
+	sess := &stubQueueAdderSession{resultAgentSession: newResultAgentSession(""), err: fmt.Errorf("acp down")}
+	e, p, key := busyForwardFixture(t, sess)
+	e.handleMessage(p, &Message{SessionKey: key, ReplyCtx: "ctx", Content: "hello", MessageID: "m1"})
+	if len(sess.added) != 0 {
+		t.Fatalf("failed add must not record: %v", sess.added)
+	}
+	if n := localPendingCount(e, key); n != 1 {
+		t.Fatalf("fallback must park the message locally: %d", n)
+	}
+	sent := strings.Join(p.getSent(), "\n")
+	if !strings.Contains(sent, "Message received") {
+		t.Fatalf("want local queued notice:\n%s", sent)
+	}
+}
+
 // TestAsQueuedError covers the sentinel both with and without a typed payload.
 func TestAsQueuedError(t *testing.T) {
 	if qe, ok := asQueuedError(&QueuedError{FollowUps: 3}); !ok || qe.FollowUps != 3 {

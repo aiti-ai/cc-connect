@@ -365,6 +365,11 @@ const (
 	MsgQueueTitle               MsgKey = "queue_title"
 	MsgQueueItem                MsgKey = "queue_item"
 	MsgQueueHint                MsgKey = "queue_hint"
+	MsgQueueLocalSection        MsgKey = "queue_local_section"
+	MsgQueueBackendSection      MsgKey = "queue_backend_section"
+	MsgQueueLocalRemoved        MsgKey = "queue_local_removed"
+	MsgQueueLocalNoMutate       MsgKey = "queue_local_no_mutate"
+	MsgQueueLocalHint           MsgKey = "queue_local_hint"
 	MsgQueuedNotice             MsgKey = "queued_notice"
 	MsgSessionResumeFailedFresh MsgKey = "session_resume_failed_fresh"
 	MsgCompressing              MsgKey = "compressing"
@@ -1119,6 +1124,7 @@ var messages = map[MsgKey]map[Language]string{
 			"/mode [name]\n  View/switch permission mode\n\n" +
 			"/lang [en|zh|zh-TW|ja|es|auto]\n  View/switch language\n\n" +
 			"/compress\n  Compress conversation context\n\n" +
+			"/queue [list|get|del|steer|followup|clear]\n  Inspect/edit the running message queue\n\n" +
 			"/tts [always|voice_only]\n  View/switch text-to-speech mode\n\n" +
 			"/shell [--timeout <sec>] <command>\n  Run a shell command and return the output (! prefix shortcut: !cmd)\n\n" +
 			"/show <ref>\n  View a file, directory, or code snippet by reference\n\n" +
@@ -1163,6 +1169,7 @@ var messages = map[MsgKey]map[Language]string{
 			"/mode [名称]\n  查看/切换权限模式\n\n" +
 			"/lang [en|zh|zh-TW|ja|es|auto]\n  查看/切换语言\n\n" +
 			"/compress\n  压缩会话上下文\n\n" +
+			"/queue [list|get|del|steer|followup|clear]\n  查看/管理排队消息\n\n" +
 			"/tts [always|voice_only]\n  查看/切换语音合成模式\n\n" +
 			"/shell [--timeout <秒>] <命令>\n  执行 Shell 命令并返回结果（快捷方式：!命令）\n\n" +
 			"/show <引用>\n  按引用查看文件、目录或代码片段\n\n" +
@@ -1207,6 +1214,7 @@ var messages = map[MsgKey]map[Language]string{
 			"/mode [名稱]\n  查看/切換權限模式\n\n" +
 			"/lang [en|zh|zh-TW|ja|es|auto]\n  查看/切換語言\n\n" +
 			"/compress\n  壓縮會話上下文\n\n" +
+			"/queue [list|get|del|steer|followup|clear]\n  查看/管理排隊訊息\n\n" +
 			"/tts [always|voice_only]\n  查看/切換語音合成模式\n\n" +
 			"/shell [--timeout <秒>] <命令>\n  執行 Shell 命令並返回結果（快捷方式：!命令）\n\n" +
 			"/dir [路徑|reset]\n  查看、切換或重置 Agent 工作目錄\n\n" +
@@ -1249,6 +1257,7 @@ var messages = map[MsgKey]map[Language]string{
 			"/mode [名前]\n  権限モードの表示/切り替え\n\n" +
 			"/lang [en|zh|zh-TW|ja|es|auto]\n  言語の表示/切り替え\n\n" +
 			"/compress\n  会話コンテキストを圧縮\n\n" +
+			"/queue [list|get|del|steer|followup|clear]\n  実行待ちキューを確認・編集\n\n" +
 			"/tts [always|voice_only]\n  音声合成モードの表示/切り替え\n\n" +
 			"/shell [--timeout <秒>] <コマンド>\n  シェルコマンドを実行して結果を返す（ショートカット：!コマンド）\n\n" +
 			"/dir [パス|reset]\n  エージェントの作業ディレクトリを表示/切り替え/リセット\n\n" +
@@ -1291,6 +1300,7 @@ var messages = map[MsgKey]map[Language]string{
 			"/mode [nombre]\n  Ver/cambiar modo de permisos\n\n" +
 			"/lang [en|zh|zh-TW|ja|es|auto]\n  Ver/cambiar idioma\n\n" +
 			"/compress\n  Comprimir contexto de conversación\n\n" +
+			"/queue [list|get|del|steer|followup|clear]\n  Ver/editar la cola de mensajes\n\n" +
 			"/tts [always|voice_only]\n  Ver/cambiar modo de síntesis de voz\n\n" +
 			"/shell [--timeout <seg>] <comando>\n  Ejecutar un comando shell y devolver la salida (atajo: !comando)\n\n" +
 			"/dir [ruta|reset]\n  Ver, cambiar o restablecer el directorio de trabajo del agente\n\n" +
@@ -2542,6 +2552,41 @@ var messages = map[MsgKey]map[Language]string{
 		LangTraditionalChinese: "/queue get <n> · del <n> · steer <n> · followup <n> · clear",
 		LangJapanese:           "/queue get <n> · del <n> · steer <n> · followup <n> · clear",
 		LangSpanish:            "/queue get <n> · del <n> · steer <n> · followup <n> · clear",
+	},
+	MsgQueueLocalSection: {
+		LangEnglish:            "⏳ Pending local send (%d) — parked while busy, delivered automatically in order:",
+		LangChinese:            "⏳ 本地待发（%d 条）—— busy 时囤积，按序自动发送：",
+		LangTraditionalChinese: "⏳ 本地待發（%d 條）—— busy 時囤積，按序自動發送：",
+		LangJapanese:           "⏳ ローカル待送信（%d件）—— ビジー中に保留され、順次自動送信されます：",
+		LangSpanish:            "⏳ Envíos locales pendientes (%d) — en espera por ocupación, se entregan automáticamente en orden:",
+	},
+	MsgQueueBackendSection: {
+		LangEnglish:            "Backend queue (steer / followUp):",
+		LangChinese:            "后端队列（steer / followUp）：",
+		LangTraditionalChinese: "後端佇列（steer / followUp）：",
+		LangJapanese:           "バックエンドキュー（steer / followUp）：",
+		LangSpanish:            "Cola del backend (steer / followUp):",
+	},
+	MsgQueueLocalRemoved: {
+		LangEnglish:            "Removed local pending message #%d (it will not be sent).",
+		LangChinese:            "已删除本地待发消息 #%d（不再发送）。",
+		LangTraditionalChinese: "已刪除本地待發訊息 #%d（不再發送）。",
+		LangJapanese:           "ローカル待送信メッセージ #%d を削除しました（送信されません）。",
+		LangSpanish:            "Mensaje local pendiente #%d eliminado (no se enviará).",
+	},
+	MsgQueueLocalNoMutate: {
+		LangEnglish:            "Local pending messages are delivered automatically in order — steer/followup don't apply. Use del to drop one.",
+		LangChinese:            "本地待发消息会按序自动发送，不支持 steer/followup；如需移除请用 del。",
+		LangTraditionalChinese: "本地待發訊息會按序自動發送，不支持 steer/followup；如需移除請用 del。",
+		LangJapanese:           "ローカル待送信メッセージは順次自動送信されます——steer/followup は使えません。削除は del を。",
+		LangSpanish:            "Los mensajes locales pendientes se entregan automáticamente en orden — steer/followup no aplican. Usa del para quitarlos.",
+	},
+	MsgQueueLocalHint: {
+		LangEnglish:            "/queue get <n> · del <n> · clear",
+		LangChinese:            "/queue get <n> · del <n> · clear",
+		LangTraditionalChinese: "/queue get <n> · del <n> · clear",
+		LangJapanese:           "/queue get <n> · del <n> · clear",
+		LangSpanish:            "/queue get <n> · del <n> · clear",
 	},
 	MsgQueueItemNotFound: {
 		LangEnglish:            "No such queue item: %s（the queue may have changed — run /queue again）",
