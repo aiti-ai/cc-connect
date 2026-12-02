@@ -923,3 +923,18 @@ func TestSend_ReconstructedReplyCtxStillCountsAsPush(t *testing.T) {
 		t.Fatalf("push budget counter = %d, want 1", got)
 	}
 }
+
+// Bootstrap configs carry a weixin platform placeholder WITHOUT a token so the
+// gateway can start before the bot is bound (2026-12-02 cold-start deadlock):
+// New must construct, Start must fail as partial readiness (never fatal).
+func TestNew_EmptyTokenConstructsAndStartFails(t *testing.T) {
+	p, err := New(map[string]any{"token": ""})
+	if err != nil {
+		t.Fatalf("New with empty token must construct, got error: %v", err)
+	}
+	if err := p.Start(func(core.Platform, *core.Message) {}); err == nil {
+		t.Fatal("Start with empty token must fail (partial readiness)")
+	} else if !strings.Contains(err.Error(), "token not configured") {
+		t.Fatalf("Start error should mention token not configured: %v", err)
+	}
+}

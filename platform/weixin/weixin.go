@@ -175,9 +175,11 @@ func sanitizePathSegment(s string) string {
 // state_dir (override persistence dir), proxy, cc_data_dir + cc_project (injected by main).
 func New(opts map[string]any) (core.Platform, error) {
 	token, _ := opts["token"].(string)
-	if strings.TrimSpace(token) == "" {
-		return nil, fmt.Errorf("weixin: token is required (ilink bot Bearer token)")
-	}
+	// An empty token no longer fails construction: bootstrap configs (project +
+	// platform placeholder, credentials to be filled by `cc-connect weixin setup`)
+	// must be loadable so the gateway can start before the bot is bound. The
+	// un-configured platform fails at Start() instead, which the engine treats
+	// as partial readiness (warn + continue) rather than a fatal exit.
 	allowFrom, _ := opts["allow_from"].(string)
 	core.CheckAllowFrom("weixin", allowFrom)
 
@@ -421,6 +423,12 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 	defer p.mu.Unlock()
 	if p.stopping {
 		return fmt.Errorf("weixin: platform stopped")
+	}
+	// Un-configured placeholder (bootstrap config, credentials pending a
+	// `cc-connect weixin setup` scan): fail Start so the engine records partial
+	// readiness instead of opening a poller that can only fail.
+	if strings.TrimSpace(p.token) == "" {
+		return fmt.Errorf("weixin: token not configured — run cc-connect weixin setup (QR) or weixin bind --token <token>")
 	}
 	p.handler = handler
 	ctx, cancel := context.WithCancel(context.Background())
