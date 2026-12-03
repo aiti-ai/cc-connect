@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -418,6 +419,11 @@ func (p *Platform) pauseSession(d time.Duration) {
 	slog.Warn("weixin: session paused after gateway error", "duration", d, "account", p.accountLabel)
 }
 
+// ErrTokenNotConfigured marks the un-configured weixin placeholder: Start
+// fails on purpose, but the failure is "pending credentials", not fatal —
+// main.go keeps the process up when every engine failure is this sentinel.
+var ErrTokenNotConfigured = errors.New("weixin: token not configured")
+
 func (p *Platform) Start(handler core.MessageHandler) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -426,9 +432,12 @@ func (p *Platform) Start(handler core.MessageHandler) error {
 	}
 	// Un-configured placeholder (bootstrap config, credentials pending a
 	// `cc-connect weixin setup` scan): fail Start so the engine records partial
-	// readiness instead of opening a poller that can only fail.
+	// readiness instead of opening a poller that can only fail. The sentinel
+	// lets main.go keep the process alive when ALL failures are placeholder
+	// bindings (2026-12-03: cold-start bootstrap exited because the only
+	// engine's only platform was the placeholder).
 	if strings.TrimSpace(p.token) == "" {
-		return fmt.Errorf("weixin: token not configured — run cc-connect weixin setup (QR) or weixin bind --token <token>")
+		return fmt.Errorf("%w — run cc-connect weixin setup (QR) or weixin bind --token <token>", ErrTokenNotConfigured)
 	}
 	p.handler = handler
 	ctx, cancel := context.WithCancel(context.Background())

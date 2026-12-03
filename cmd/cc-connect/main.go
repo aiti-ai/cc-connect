@@ -22,6 +22,7 @@ import (
 	"github.com/chenhg5/cc-connect/config"
 	"github.com/chenhg5/cc-connect/core"
 	"github.com/chenhg5/cc-connect/daemon"
+	"github.com/chenhg5/cc-connect/platform/weixin"
 	// Agent and platform imports are in separate plugin_*.go files
 	// controlled by build tags. See Makefile for selective compilation.
 )
@@ -53,6 +54,18 @@ const defaultResetOnIdleMins = 0
 // project, applying defaultResetOnIdleMins when the field is unset. The second
 // return value indicates whether the default was applied, so the caller can
 // emit a one-time nudge log directing users to the docs.
+
+// allPlaceholderStartErrors: every engine start error is a weixin placeholder
+// (credentials pending) — not a real startup failure.
+func allPlaceholderStartErrors(errs []error) bool {
+	for _, err := range errs {
+		if !errors.Is(err, weixin.ErrTokenNotConfigured) {
+			return false
+		}
+	}
+	return len(errs) > 0
+}
+
 func resolveResetOnIdle(configured *int) (time.Duration, bool) {
 	if configured != nil {
 		return time.Duration(*configured) * time.Minute, false
@@ -1061,10 +1074,15 @@ func main() {
 			startErrors = append(startErrors, err)
 		}
 	}
-	// Only exit if ALL engines failed to start
-	if len(startErrors) > 0 && len(startErrors) == len(engines) {
+	// Only exit if ALL engines failed to start — unless every failure is a
+	// placeholder binding (weixin pending credentials): then stay up so the
+	// user can scan/bind afterwards (mgmt + bridge remain reachable).
+	if len(startErrors) > 0 && len(startErrors) == len(engines) && !allPlaceholderStartErrors(startErrors) {
 		slog.Error("all engines failed to start, exiting")
 		os.Exit(1)
+	}
+	if len(startErrors) > 0 {
+		slog.Warn("staying up with placeholder-only platform failures (bind to activate)", "count", len(startErrors))
 	}
 
 	if cronSched != nil {
