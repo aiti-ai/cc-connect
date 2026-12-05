@@ -1127,7 +1127,9 @@ func (c *Config) validateInternal(permissive bool) error {
 	default:
 		return fmt.Errorf("config: stop_hook_event must be \"session.ended\" or \"turn.cancelled\"")
 	}
-	if len(c.Projects) == 0 {
+	if len(c.Projects) == 0 && !permissive {
+		// management-only startup: the panel bootstrap writes a config with no
+		// projects first and binds platforms afterwards (permissive mode).
 		return fmt.Errorf("config: at least one [[projects]] entry is required")
 	}
 	for i, proj := range c.Projects {

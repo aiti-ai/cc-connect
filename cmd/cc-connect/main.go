@@ -342,7 +342,9 @@ func main() {
 		os.Exit(0)
 	}
 
-	cfg, err := config.Load(configPath)
+	// Permissive: the panel bootstrap writes a management-only config first
+	// (zero projects / zero platforms) and binds platforms via the UI later.
+	cfg, err := config.LoadPermissive(configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error loading config (%s): %v\n", configPath, err)
 		os.Exit(1)
@@ -351,11 +353,10 @@ func main() {
 	config.ConfigPath = configPath
 	slog.Info("config loaded", "path", configPath)
 
+	// management-only startup is valid: mgmt/bridge serve while the panel binds
+	// platforms (config written by the panel bootstrap, engines added on restart).
 	if len(cfg.Projects) == 0 {
-		fmt.Fprintf(os.Stderr, "Error: no projects configured in %s\n", configPath)
-		fmt.Fprintln(os.Stderr, "Add at least one [[project]] section to your config.toml, or run:")
-		fmt.Fprintln(os.Stderr, "  cc-connect init")
-		os.Exit(1)
+		slog.Info("management-only config: no projects yet - engines start after the panel binds one")
 	}
 
 	setupLogger(cfg.Log.Level, logWriter)
@@ -1067,6 +1068,9 @@ func main() {
 		engines[i].SetHeartbeatScheduler(heartbeatSched)
 	}
 
+	if len(engines) == 0 {
+		slog.Info("management-only startup: no projects configured yet - bind platforms from the panel to add engines")
+	}
 	var startErrors []error
 	for _, e := range engines {
 		if err := e.Start(); err != nil {
