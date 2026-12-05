@@ -96,7 +96,12 @@ func TestNew_CustomOptions(t *testing.T) {
 	ag, err := New(map[string]any{
 		"cmd":      "echo",
 		"work_dir": "/tmp",
-		"model":    "qwen3.5-plus",
+		// A model id guaranteed absent from any machine-local catalog: New()
+		// canonicalises catalog hits to "provider/id", so a real-world name like
+		// "qwen3.5-plus" resolved to "openrouter/qwen/..." on hosts whose catalog
+		// carries it and this test went machine-dependent. The passthrough
+		// intent is "unresolvable refs stay verbatim" — use an unmatchable id.
+		"model":    "zz-selftest-no-such-model-xyz",
 		"mode":     "yolo",
 	})
 	if err != nil {
@@ -106,7 +111,7 @@ func TestNew_CustomOptions(t *testing.T) {
 	if a.workDir != "/tmp" {
 		t.Errorf("workDir = %q", a.workDir)
 	}
-	if a.model != "qwen3.5-plus" {
+	if a.model != "zz-selftest-no-such-model-xyz" {
 		t.Errorf("model = %q", a.model)
 	}
 	if a.mode != "yolo" {
