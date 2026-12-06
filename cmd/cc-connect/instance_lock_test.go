@@ -99,7 +99,7 @@ func TestKillExistingInstance_WaitsForExit(t *testing.T) {
 	// Wait for the helper to acquire the lock. Poll the lock file
 	// until it contains a non-zero PID. Bound to avoid hanging if the
 	// helper crashes.
-	lockPath := filepath.Join(dir, ".config.toml.lock")
+	lockPath := filepath.Join(dir, "config.toml.lock")
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		if pid := readPIDFromLockFile(lockPath); pid > 0 {

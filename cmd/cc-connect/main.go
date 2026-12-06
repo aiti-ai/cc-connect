@@ -1694,37 +1694,46 @@ func bootstrapConfig(path string) error {
 		return err
 	}
 
-	const tmpl = `# cc-connect configuration
+	// A brand-new install starts EMPTY: no placeholder project, no placeholder
+	// platform. The old template wrote my-project with /path/to/your/project,
+	// which made the second start die on a bad work_dir and left the panel
+	// showing a project the user never asked for. The management API is on so
+	// the empty config still has a UI to create the first project from.
+	tmpl := fmt.Sprintf(`# cc-connect configuration
 # Docs: https://github.com/chenhg5/cc-connect
+#
+# No projects are configured yet. Open http://localhost:9820 to create one
+# from the panel, or uncomment the example below and edit it.
 
 [log]
 level = "info"
 
-[[projects]]
-name = "my-project"
+[management]
+enabled = true
+port = 9820
+token = %q
 
-[projects.agent]
-type = "claudecode"   # "claudecode", "codex", "cursor", "gemini", "qoder", "opencode", or "iflow"
-
-[projects.agent.options]
-# Empty work_dir = the current directory. Point this at your project.
-work_dir = ""
-mode = "default"
-# model = "claude-sonnet-4-20250514"
-
-# --- Choose at least one platform below ---
-
-# Feishu / Lark (WebSocket, no public IP needed)
-[[projects.platforms]]
-type = "feishu"
-
-[projects.platforms.options]
-app_id = "your-feishu-app-id"
-app_secret = "your-feishu-app-secret"
+# --- Example project (uncomment and edit) ---
+# [[projects]]
+# name = "my-project"
+#
+# [projects.agent]
+# type = "claudecode"   # "claudecode", "codex", "cursor", "gemini", "qoder", "opencode", or "iflow"
+#
+# [projects.agent.options]
+# work_dir = ""   # empty = the current directory
+# mode = "default"
+#
+# [[projects.platforms]]
+# type = "feishu"
+# [projects.platforms.options]
+# app_id = "your-feishu-app-id"
+# app_secret = "your-feishu-app-secret"
 
 # For more platforms (DingTalk, Telegram, Slack, Discord, LINE, WeChat Work)
 # see: https://github.com/chenhg5/cc-connect/blob/main/config.example.toml
-`
+`, core.GenerateToken(16))
+
 	return os.WriteFile(path, []byte(tmpl), 0o644)
 }
 
