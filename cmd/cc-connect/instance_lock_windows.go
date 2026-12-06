@@ -24,7 +24,7 @@ type InstanceLock struct {
 func AcquireInstanceLock(configPath string) (*InstanceLock, error) {
 	configDir := filepath.Dir(configPath)
 	configBase := filepath.Base(configPath)
-	lockName := fmt.Sprintf(".%s.lock", configBase)
+	lockName := configBase + ".lock"
 	lockPath := filepath.Join(configDir, lockName)
 
 	if err := os.MkdirAll(configDir, 0755); err != nil {
@@ -88,7 +88,7 @@ func (l *InstanceLock) Path() string {
 func KillExistingInstance(configPath string) bool {
 	configDir := filepath.Dir(configPath)
 	configBase := filepath.Base(configPath)
-	lockName := fmt.Sprintf(".%s.lock", configBase)
+	lockName := configBase + ".lock"
 	lockPath := filepath.Join(configDir, lockName)
 
 	pid := readPIDFromLockFile(lockPath)

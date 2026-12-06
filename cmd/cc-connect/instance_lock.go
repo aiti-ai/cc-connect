@@ -43,7 +43,7 @@ func AcquireInstanceLock(configPath string) (*InstanceLock, error) {
 	configBase := filepath.Base(configPath)
 
 	// Use a predictable name based on config filename
-	lockName := fmt.Sprintf(".%s.lock", configBase)
+	lockName := configBase + ".lock"
 	lockPath := filepath.Join(configDir, lockName)
 
 	// Ensure directory exists
@@ -127,7 +127,7 @@ func readPIDFromLockFile(path string) int {
 func KillExistingInstance(configPath string) bool {
 	configDir := filepath.Dir(configPath)
 	configBase := filepath.Base(configPath)
-	lockName := fmt.Sprintf(".%s.lock", configBase)
+	lockName := configBase + ".lock"
 	lockPath := filepath.Join(configDir, lockName)
 
 	pid := readPIDFromLockFile(lockPath)

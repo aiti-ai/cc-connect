@@ -125,3 +125,24 @@ func TestKillExistingInstance_WaitsForExit(t *testing.T) {
 	}
 	lock.Release()
 }
+
+// The lock is a sibling of the config file and must be plainly named after it:
+// a dot-prefixed ".cc-connect.toml.lock" reads like a mangled path in logs and
+// in the panel's start-failure output.
+func TestAcquireInstanceLock_FileName(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "cc-connect.toml")
+
+	lock, err := AcquireInstanceLock(cfg)
+	if err != nil {
+		t.Fatalf("AcquireInstanceLock: %v", err)
+	}
+	defer lock.Release()
+
+	if got, want := filepath.Base(lock.Path()), "cc-connect.toml.lock"; got != want {
+		t.Fatalf("lock file = %q, want %q", got, want)
+	}
+	if got, want := filepath.Dir(lock.Path()), dir; got != want {
+		t.Fatalf("lock dir = %q, want %q", got, want)
+	}
+}

@@ -504,3 +504,29 @@ func TestRunTopLevelCommandUnknown(t *testing.T) {
 		t.Fatal("runTopLevelCommand() handled unknown command")
 	}
 }
+
+// The generated default config must boot without edits. The old template
+// pointed work_dir at the literal "/path/to/your/project", so the second start
+// failed to create the agent and killed the process before the management API
+// came up.
+func TestBootstrapConfig_BootsWithoutEdits(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "cc-connect.toml")
+	if err := bootstrapConfig(path); err != nil {
+		t.Fatalf("bootstrapConfig: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read config: %v", err)
+	}
+	body := string(data)
+	if strings.Contains(body, "/path/to/your/project") {
+		t.Fatalf("default config still carries the placeholder work_dir:\n%s", body)
+	}
+	if !strings.Contains(body, `work_dir = ""`) {
+		t.Fatalf("default config should leave work_dir empty (current directory):\n%s", body)
+	}
+	if _, err := config.LoadPermissive(path); err != nil {
+		t.Fatalf("generated config must load: %v", err)
+	}
+}

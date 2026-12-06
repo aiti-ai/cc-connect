@@ -372,6 +372,12 @@ func main() {
 
 	engines := make([]*core.Engine, 0, len(cfg.Projects))
 	effectiveWorkDirs := make([]string, 0, len(cfg.Projects))
+	// Projects that produced an engine. A project whose agent cannot be created
+	// is skipped (and reported) instead of taking the whole process down: a
+	// stale config entry must not block the management API the user needs to
+	// repair it. cfg.Projects is narrowed to this list before the wiring passes
+	// below so every engines[i] keeps matching cfg.Projects[i].
+	activeProjects := make([]config.ProjectConfig, 0, len(cfg.Projects))
 
 	for _, proj := range cfg.Projects {
 		// Inject project-level run_as_user / run_as_env into the agent's
@@ -388,8 +394,11 @@ func main() {
 		}
 		agent, err := core.CreateAgent(proj.Agent.Type, buildAgentOptions(cfg.DataDir, proj))
 		if err != nil {
-			slog.Error("failed to create agent", "project", proj.Name, "error", err)
-			os.Exit(1)
+			// Keep the process alive: the management API/panel is how the user
+			// fixes the project (work_dir, binary, credentials). The old default
+			// config's placeholder work_dir used to kill startup entirely.
+			slog.Warn("skipping project: agent could not be created (fix it and restart)", "project", proj.Name, "error", err)
+			continue
 		}
 
 		providerWiring := wireAgentProviders(agent, proj.Agent)
@@ -1016,6 +1025,13 @@ func main() {
 
 		engines = append(engines, engine)
 		effectiveWorkDirs = append(effectiveWorkDirs, effectiveWorkDir)
+		activeProjects = append(activeProjects, proj)
+	}
+
+	if len(activeProjects) != len(cfg.Projects) {
+		slog.Warn("some projects were skipped at startup - fix them in the config/panel and restart",
+			"skipped", len(cfg.Projects)-len(activeProjects), "active", len(activeProjects))
+		cfg.Projects = activeProjects
 	}
 
 	// Start cron scheduler
@@ -1078,15 +1094,17 @@ func main() {
 			startErrors = append(startErrors, err)
 		}
 	}
-	// Only exit if ALL engines failed to start — unless every failure is a
-	// placeholder binding (weixin pending credentials): then stay up so the
-	// user can scan/bind afterwards (mgmt + bridge remain reachable).
-	if len(startErrors) > 0 && len(startErrors) == len(engines) && !allPlaceholderStartErrors(startErrors) {
+	// Only exit if ALL engines failed AND there is no management API to repair
+	// the config from. A placeholder weixin binding and an enabled management
+	// server both mean the process is still useful: stay up, keep the panel
+	// reachable, and let the user bind/fix afterwards.
+	mgmtEnabled := cfg.Management.Enabled != nil && *cfg.Management.Enabled
+	if len(startErrors) > 0 && len(startErrors) == len(engines) && !allPlaceholderStartErrors(startErrors) && !mgmtEnabled {
 		slog.Error("all engines failed to start, exiting")
 		os.Exit(1)
 	}
 	if len(startErrors) > 0 {
-		slog.Warn("staying up with placeholder-only platform failures (bind to activate)", "count", len(startErrors))
+		slog.Warn("staying up despite failed platforms (bind/repair to activate)", "count", len(startErrors), "management", mgmtEnabled)
 	}
 
 	if cronSched != nil {
@@ -1689,7 +1707,8 @@ name = "my-project"
 type = "claudecode"   # "claudecode", "codex", "cursor", "gemini", "qoder", "opencode", or "iflow"
 
 [projects.agent.options]
-work_dir = "/path/to/your/project"
+# Empty work_dir = the current directory. Point this at your project.
+work_dir = ""
 mode = "default"
 # model = "claude-sonnet-4-20250514"
 
