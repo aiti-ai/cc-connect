@@ -1718,11 +1718,14 @@ token = %q
 # name = "my-project"
 #
 # [projects.agent]
-# type = "claudecode"   # "claudecode", "codex", "cursor", "gemini", "qoder", "opencode", or "iflow"
+# type = "piweb"   # pi-web session over ACP (the default for aiti installs);
+#                 # "claudecode", "codex", "cursor", "gemini", "qoder", "opencode", "iflow" also work
 #
 # [projects.agent.options]
 # work_dir = ""   # empty = the current directory
-# mode = "default"
+# # ACP endpoint of the aiti-channels instance hosting this project; copy it
+# # from the panel (ACP status) or leave it out for the local pi CLI agent.
+# socket = "tcp://127.0.0.1:35810"
 #
 # [[projects.platforms]]
 # type = "feishu"
