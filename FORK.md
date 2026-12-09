@@ -10,9 +10,14 @@ What the branch adds on top of upstream:
   or TCP, so a pi-web session needs no connector subprocess.
 - `api_addr` — optional TCP transport for the internal API server (the default
   Unix socket stays the default).
-- web UI — mobile off-canvas sidebar.
+- backend queue — busy-session follow-ups park in the backend queue when the
+  agent supports it (`agent/piweb`), with a `/queue` command surface.
+- weixin startup hardening — placeholder credentials no longer kill the process
+  at cold start.
 
-Everything else is upstream code, kept in sync by rebasing onto `origin/main`.
+Everything else is upstream code, kept in sync by merging `origin/main` into
+this branch (the release tags point into this line, so it moves forward by
+merges, not rebases).
 
 ## Versioning
 
@@ -55,8 +60,11 @@ Requires the repository secret `GITEE_TOKEN` for the mirror job.
 ```bash
 git fetch origin
 git switch aiti/release
-git rebase origin/main     # keep the patch commits on top
+git merge origin/main   # resolve conflicts, run `go test ./...`, commit
 ```
+
+Upstream's own mobile sidebar drawer superseded this fork's earlier web
+variant; web layout files follow upstream now.
 
 When the patches land upstream and upstream ships a release, this branch is no
 longer needed: stop tagging it, and point installers back at upstream.
