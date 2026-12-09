@@ -1,8 +1,11 @@
-# Fork release line (`aiti/release`)
+# Fork release line (`main`)
 
 This repository is a fork of [chenhg5/cc-connect](https://github.com/chenhg5/cc-connect).
-`main` mirrors upstream. **`aiti/release`** is our release branch: upstream `main`
-plus a small set of patches that upstream has not released yet.
+Our `main` is the release line: upstream `main` plus a small set of patches
+that upstream has not released yet, moved forward by merging
+`github.com/chenhg5/cc-connect` in. (The old `aiti/release` branch carried
+this line until 2026-12-09 and was then folded back into `main`; tags
+`v1.5.4-aiti.*` still point into those merged commits.)
 
 What the branch adds on top of upstream:
 
@@ -15,8 +18,8 @@ What the branch adds on top of upstream:
 - weixin startup hardening — placeholder credentials no longer kill the process
   at cold start.
 
-Everything else is upstream code, kept in sync by merging `origin/main` into
-this branch (the release tags point into this line, so it moves forward by
+Everything else is upstream code, kept in sync by merging the upstream `main`
+into ours (the release tags point into this line, so it moves forward by
 merges, not rebases).
 
 ## Versioning
@@ -42,7 +45,7 @@ git push origin v1.5.4-aiti.2
 
 `release-fork` pins the binary's self-update sources to this repository
 (`-X main.githubRepo`, `-X …/core.updateRepo`), so `cc-connect update` never
-replaces a build from this branch with an upstream one. A plain `make build`
+replaces a build from this line with an upstream one. A plain `make build`
 keeps the stock upstream behaviour.
 
 Requires the repository secret `GITEE_TOKEN` for the mirror job.
@@ -58,13 +61,14 @@ Requires the repository secret `GITEE_TOKEN` for the mirror job.
 ## Syncing with upstream
 
 ```bash
-git fetch origin
-git switch aiti/release
-git merge origin/main   # resolve conflicts, run `go test ./...`, commit
+git remote add upstream https://github.com/chenhg5/cc-connect.git   # once
+git fetch upstream
+git switch main
+git merge upstream/main   # resolve conflicts, run `go test ./...`, commit
 ```
 
 Upstream's own mobile sidebar drawer superseded this fork's earlier web
 variant; web layout files follow upstream now.
 
-When the patches land upstream and upstream ships a release, this branch is no
+When the patches land upstream and upstream ships a release, this line is no
 longer needed: stop tagging it, and point installers back at upstream.
