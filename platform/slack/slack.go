@@ -462,7 +462,7 @@ func (p *Platform) handleEvent(evt socketmode.Event) {
 					p.markThreadParticipated(ev.Channel, threadTS)
 				}
 
-				var shareFiles []slackevents.File
+				var shareFiles []slack.File
 				var richExtra string
 				if cb, ok := data.Data.(*slackevents.EventsAPICallbackEvent); ok {
 					shareFiles = parseSlackInnerEventFiles(cb.InnerEvent)
@@ -569,7 +569,11 @@ func (p *Platform) handleEvent(evt socketmode.Event) {
 					p.markThreadParticipated(ev.Channel, threadTS)
 				}
 
-				images, audio, docFiles := p.processSlackFileShares(ev.Files)
+				var messageFiles []slack.File
+				if ev.Message != nil {
+					messageFiles = ev.Message.Files
+				}
+				images, audio, docFiles := p.processSlackFileShares(messageFiles)
 
 				var richExtra string
 				if cb, ok := data.Data.(*slackevents.EventsAPICallbackEvent); ok {
@@ -661,12 +665,12 @@ func stripAppMentionText(text string) string {
 // parseSlackInnerEventFiles extracts the files array from a raw Events API inner
 // event. AppMentionEvent is unmarshaled without a Files field in slack-go, but
 // Slack still includes "files" in the JSON when a mention is sent with uploads.
-func parseSlackInnerEventFiles(raw *json.RawMessage) []slackevents.File {
+func parseSlackInnerEventFiles(raw *json.RawMessage) []slack.File {
 	if raw == nil || len(*raw) == 0 {
 		return nil
 	}
 	var wrapper struct {
-		Files []slackevents.File `json:"files"`
+		Files []slack.File `json:"files"`
 	}
 	if err := json.Unmarshal(*raw, &wrapper); err != nil {
 		slog.Debug("slack: parse inner event files", "error", err)
@@ -678,7 +682,7 @@ func parseSlackInnerEventFiles(raw *json.RawMessage) []slackevents.File {
 // processSlackFileShares downloads Slack file shares and maps them to core
 // attachments. Non-audio/non-image types (e.g. PDF, text) become FileAttachment
 // so the engine can persist them and pass paths to the agent.
-func (p *Platform) processSlackFileShares(files []slackevents.File) (images []core.ImageAttachment, audio *core.AudioAttachment, docFiles []core.FileAttachment) {
+func (p *Platform) processSlackFileShares(files []slack.File) (images []core.ImageAttachment, audio *core.AudioAttachment, docFiles []core.FileAttachment) {
 	for _, f := range files {
 		fileURL := f.URLPrivateDownload
 		if fileURL == "" {
@@ -736,7 +740,7 @@ func (p *Platform) processSlackFileShares(files []slackevents.File) (images []co
 	return images, audio, docFiles
 }
 
-func slackFileDisplayName(f slackevents.File) string {
+func slackFileDisplayName(f slack.File) string {
 	if f.Name != "" {
 		return f.Name
 	}
@@ -808,7 +812,7 @@ func (p *Platform) SendImage(ctx context.Context, rctx any, img core.ImageAttach
 		name = "image.png"
 	}
 
-	_, err := p.client.UploadFileV2Context(ctx, slack.UploadFileV2Parameters{
+	_, err := p.client.UploadFileContext(ctx, slack.UploadFileParameters{
 		Reader:          bytes.NewReader(img.Data),
 		FileSize:        len(img.Data),
 		Filename:        name,
@@ -849,7 +853,7 @@ func (p *Platform) SendFile(ctx context.Context, rctx any, file core.FileAttachm
 		name = "attachment"
 	}
 
-	_, err := p.client.UploadFileV2Context(ctx, slack.UploadFileV2Parameters{
+	_, err := p.client.UploadFileContext(ctx, slack.UploadFileParameters{
 		Reader:          bytes.NewReader(file.Data),
 		FileSize:        len(file.Data),
 		Filename:        name,

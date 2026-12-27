@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/slack-go/slack"
 	"github.com/slack-go/slack/slackevents"
 	"github.com/slack-go/slack/socketmode"
 
@@ -227,7 +228,7 @@ func TestProcessSlackFileShares_GenericFile(t *testing.T) {
 	defer ts.Close()
 
 	p := &Platform{botToken: "xoxb-test"}
-	images, audio, docs := p.processSlackFileShares([]slackevents.File{
+	images, audio, docs := p.processSlackFileShares([]slack.File{
 		{
 			ID:                 "Fpdf",
 			Name:               "doc.pdf",
@@ -262,7 +263,7 @@ func TestProcessSlackFileShares_ImageVsDoc(t *testing.T) {
 	defer txtSrv.Close()
 
 	p := &Platform{botToken: "xoxb-test"}
-	images, audio, docs := p.processSlackFileShares([]slackevents.File{
+	images, audio, docs := p.processSlackFileShares([]slack.File{
 		{ID: "1", Name: "x.png", Mimetype: "image/png", URLPrivateDownload: imgSrv.URL},
 		{ID: "2", Name: "n.txt", Mimetype: "text/plain", URLPrivateDownload: txtSrv.URL},
 	})
@@ -288,7 +289,7 @@ func TestProcessSlackFileShares_EmptyMimeBecomesOctetStream(t *testing.T) {
 	defer ts.Close()
 
 	p := &Platform{botToken: "xoxb-test"}
-	_, _, docs := p.processSlackFileShares([]slackevents.File{
+	_, _, docs := p.processSlackFileShares([]slack.File{
 		{ID: "z", Name: "blob.bin", Mimetype: "", URLPrivateDownload: ts.URL},
 	})
 	if len(docs) != 1 || docs[0].MimeType != "application/octet-stream" {

@@ -198,7 +198,7 @@ func TestStrictSlackMediaAdmissionBeforeDownloadAndSTT(t *testing.T) {
 	makeMedia := func(ts, mime string) socketmode.Event {
 		event := messageEvent("C1", "U1", ts, "")
 		inner := event.Data.(slackevents.EventsAPIEvent)
-		inner.InnerEvent.Data.(*slackevents.MessageEvent).Files = []slackevents.File{{ID: "F1", Mimetype: mime, URLPrivateDownload: media.URL + "/file"}}
+		inner.InnerEvent.Data.(*slackevents.MessageEvent).Message = &slackapi.Msg{Files: []slackapi.File{{ID: "F1", Mimetype: mime, URLPrivateDownload: media.URL + "/file"}}}
 		return event
 	}
 	p.handleEvent(makeMedia(fmt.Sprintf("%d.000001", core.StartTime.Add(-time.Minute).Unix()), "image/png"))
