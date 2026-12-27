@@ -36,12 +36,26 @@ type fakeAcpServer struct {
 
 func startFakeAcpServer(t *testing.T) *fakeAcpServer {
 	t.Helper()
-	sock := filepath.Join(t.TempDir(), "test.sock")
+	return startFakeAcpServerWithNotify(t, nil)
+}
+
+func startFakeAcpServerWithNotify(t *testing.T, onNotify func(method string)) *fakeAcpServer {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatalf("chmod socket dir: %v", err)
+	}
+	sock := filepath.Join(dir, "test.sock")
 	ln, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatalf("listen unix: %v", err)
 	}
-	return startFakeAcpServerOn(t, ln)
+	// Go creates the socket with the process umask; pi-web creates its ACP
+	// socket 0600, so mirror that in the fixture.
+	if err := os.Chmod(sock, 0o600); err != nil {
+		t.Fatalf("chmod unix socket: %v", err)
+	}
+	return startFakeAcpServerOnWithNotify(t, ln, onNotify)
 }
 
 // startFakeAcpServerOnTCP starts the same protocol surface on a loopback TCP
@@ -53,12 +67,12 @@ func startFakeAcpServerOnTCP(t *testing.T) *fakeAcpServer {
 	if err != nil {
 		t.Fatalf("listen tcp: %v", err)
 	}
-	return startFakeAcpServerOn(t, ln)
+	return startFakeAcpServerOnWithNotify(t, ln, nil)
 }
 
-func startFakeAcpServerOn(t *testing.T, ln net.Listener) *fakeAcpServer {
+func startFakeAcpServerOnWithNotify(t *testing.T, ln net.Listener, onNotify func(method string)) *fakeAcpServer {
 	t.Helper()
-	s := &fakeAcpServer{listener: ln}
+	s := &fakeAcpServer{listener: ln, onNotify: onNotify}
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -239,10 +253,12 @@ func (s *fakeAcpServer) pushUpdate(t *testing.T, update map[string]any) {
 }
 
 func TestNew_RequiresSocket(t *testing.T) {
-	if _, err := New(map[string]any{}); err == nil {
+	if _, err := New(map[string]any{"work_dir": t.TempDir()}); err == nil {
 		t.Fatal("New without socket should fail")
+	} else if !strings.Contains(err.Error(), "socket") {
+		t.Fatalf("error should mention socket, got: %v", err)
 	}
-	a, err := New(map[string]any{"socket": "/nonexistent.sock"})
+	a, err := New(map[string]any{"socket": "/nonexistent.sock", "work_dir": t.TempDir()})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,8 +267,40 @@ func TestNew_RequiresSocket(t *testing.T) {
 	}
 }
 
+func TestNew_RequiresWorkDir(t *testing.T) {
+	if _, err := New(map[string]any{"socket": "/nonexistent.sock"}); err == nil {
+		t.Fatal("New without work_dir should fail")
+	} else if !strings.Contains(err.Error(), "work_dir") {
+		t.Fatalf("error should mention work_dir, got: %v", err)
+	}
+	if _, err := New(map[string]any{"socket": "/nonexistent.sock", "work_dir": "   "}); err == nil {
+		t.Fatal("New with blank work_dir should fail")
+	}
+}
+
+func TestNew_ExpandsTildeSocket(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+
+	for _, tc := range []struct{ in, want string }{
+		{"~/.pi/web/data/aiti-channels/cache/acp/default.sock", filepath.Join(home, ".pi/web/data/aiti-channels/cache/acp/default.sock")},
+		{"~", home},
+		{"/abs/pi.sock", "/abs/pi.sock"},
+		{"tcp://127.0.0.1:9375", "tcp://127.0.0.1:9375"},
+	} {
+		a, err := New(map[string]any{"socket": tc.in, "work_dir": t.TempDir()})
+		if err != nil {
+			t.Fatalf("New(socket=%q): %v", tc.in, err)
+		}
+		if got := a.(*Agent).socket; got != tc.want {
+			t.Errorf("socket for %q = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
 func TestNew_DisplayNameDefault(t *testing.T) {
-	a, _ := New(map[string]any{"socket": "/nonexistent.sock"})
+	a, _ := New(map[string]any{"socket": "/nonexistent.sock", "work_dir": t.TempDir()})
 	if got := a.(*Agent).CLIDisplayName(); got != "pi-web" {
 		t.Fatalf("CLIDisplayName = %q, want pi-web", got)
 	}
@@ -261,6 +309,7 @@ func TestNew_DisplayNameDefault(t *testing.T) {
 func TestWorkspaceAgentOptions(t *testing.T) {
 	a, err := New(map[string]any{
 		"socket":       "/tmp/pi.sock",
+		"work_dir":     t.TempDir(),
 		"display_name": "pi-web 会话",
 	})
 	if err != nil {
@@ -301,7 +350,7 @@ func TestWorkDirAndStop(t *testing.T) {
 // TestStartSession_DialFail verifies the error mentions the socket path so
 // the IM user can tell pi-web is not running.
 func TestStartSession_DialFail(t *testing.T) {
-	a, _ := New(map[string]any{"socket": filepath.Join(t.TempDir(), "missing.sock")})
+	a, _ := New(map[string]any{"socket": filepath.Join(t.TempDir(), "missing.sock"), "work_dir": t.TempDir()})
 	if _, err := a.StartSession(context.Background(), ""); err == nil {
 		t.Fatal("StartSession on missing socket should fail")
 	} else if !strings.Contains(err.Error(), "missing.sock") {
@@ -313,7 +362,7 @@ func TestStartSession_DialFail(t *testing.T) {
 // unreachable address fails, and the error keeps the pi-web context so the
 // IM user can tell the remote side is down.
 func TestStartSession_TcpDialFail(t *testing.T) {
-	a, _ := New(map[string]any{"socket": "tcp://127.0.0.1:1"})
+	a, _ := New(map[string]any{"socket": "tcp://127.0.0.1:1", "work_dir": t.TempDir()})
 	_, err := a.StartSession(context.Background(), "")
 	if err == nil {
 		t.Fatal("StartSession on unreachable tcp address should fail")
@@ -371,7 +420,7 @@ func TestParseSocket(t *testing.T) {
 		network string
 		addr    string
 	}{
-		{"~/.pi/web/data/aiti-channels/config/acp/default.sock", "unix", "~/.pi/web/data/aiti-channels/config/acp/default.sock"},
+		{"~/.pi/web/data/aiti-channels/cache/acp/default.sock", "unix", "~/.pi/web/data/aiti-channels/cache/acp/default.sock"},
 		{"tcp://127.0.0.1:9375", "tcp", "127.0.0.1:9375"},
 		{"tcp://localhost:29310", "tcp", "localhost:29310"},
 	}
@@ -539,15 +588,14 @@ func TestConcurrentSessions_Isolation(t *testing.T) {
 // TestCancelTurn_Notification verifies /stop surfaces as a session/cancel
 // notification on the socket (pi-web side aborts the run, session stays up).
 func TestCancelTurn_Notification(t *testing.T) {
-	srv := startFakeAcpServer(t)
-
-	// Record notifications received by the server.
-	var gotCancel = make(chan string, 1)
-	srv.onNotify = func(method string) {
+	// Record notifications received by the server. onNotify is installed
+	// before the accept/serve goroutines start (no test-vs-server race).
+	gotCancel := make(chan string, 1)
+	srv := startFakeAcpServerWithNotify(t, func(method string) {
 		if method == "session/cancel" {
 			gotCancel <- method
 		}
-	}
+	})
 
 	a, _ := New(map[string]any{"socket": srv.listener.Addr().String(), "work_dir": t.TempDir()})
 	sess, err := a.StartSession(context.Background(), "")

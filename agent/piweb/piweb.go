@@ -23,6 +23,11 @@
 // socket also accepts "tcp://host:port" — the transport usable on Windows,
 // where the pi-web ACP server serves a named pipe that Go's net.Dial("unix")
 // cannot reach (and libuv cannot listen on AF_UNIX in the first place).
+//
+// On Unix, connections fail closed unless the socket is owned by the current
+// user, has no group/other permission bits (0600), and its direct parent
+// directory is not group/other writable (0700 recommended). This keeps
+// another local user from replacing the socket and impersonating pi-web.
 package piweb
 
 import (
@@ -31,6 +36,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -82,20 +88,28 @@ type Agent struct {
 
 // New builds a piweb agent from project options.
 // Required: options["socket"] — pi-web ACP socket; either a Unix socket path
-// (default instance: ~/.pi/web/data/aiti-channels/config/acp/default.sock)
-// or "tcp://127.0.0.1:<port>" (Windows, where the ACP server serves a named
+// (e.g. ~/.pi/web/data/aiti-channels/cache/acp/default.sock) or
+// "tcp://127.0.0.1:<port>" (Windows, where the ACP server serves a named
 // pipe; the TCP listener is configured on the pi-web side).
-// Optional: options["work_dir"], options["display_name"], options["model"],
-// options["thinking"].
+// Required: options["work_dir"] — the agent's working directory. Unlike other
+// agent types this has no implicit "." default: the working directory is the
+// agent's file scope, so it must be stated explicitly.
+// Optional: options["display_name"], options["model"], options["thinking"].
 func New(opts map[string]any) (core.Agent, error) {
 	workDir, _ := opts["work_dir"].(string)
+	workDir = strings.TrimSpace(workDir)
 	if workDir == "" {
-		workDir = "."
+		return nil, fmt.Errorf("piweb: agent option \"work_dir\" is required")
 	}
 	socket, _ := opts["socket"].(string)
 	socket = strings.TrimSpace(socket)
 	if socket == "" {
-		return nil, fmt.Errorf("piweb: agent option \"socket\" is required (pi-web ACP socket: a Unix socket path e.g. ~/.pi/web/data/aiti-channels/config/acp/default.sock, or tcp://127.0.0.1:<port> on Windows)")
+		return nil, fmt.Errorf("piweb: agent option \"socket\" is required (pi-web ACP socket: a Unix socket path e.g. ~/.pi/web/data/aiti-channels/cache/acp/default.sock, or tcp://127.0.0.1:<port> on Windows)")
+	}
+	rawSocket := socket
+	socket, err := expandSocketPath(rawSocket)
+	if err != nil {
+		return nil, fmt.Errorf("piweb: expand socket path %q: %w", rawSocket, err)
 	}
 	displayName, _ := opts["display_name"].(string)
 	displayName = strings.TrimSpace(displayName)
@@ -111,6 +125,23 @@ func New(opts map[string]any) (core.Agent, error) {
 		model:       strings.TrimSpace(model),
 		thinking:    strings.TrimSpace(thinking),
 	}, nil
+}
+
+// expandSocketPath expands a leading ~ or ~/ in a Unix socket path. The config
+// loader expands it too; doing it here as well covers callers that construct
+// the agent directly and options copied across workspaces.
+func expandSocketPath(socket string) (string, error) {
+	if socket != "~" && !strings.HasPrefix(socket, "~/") {
+		return socket, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if socket == "~" {
+		return home, nil
+	}
+	return filepath.Join(home, socket[2:]), nil
 }
 
 func (a *Agent) Name() string { return "piweb" }
@@ -161,6 +192,11 @@ func (a *Agent) dial(ctx context.Context) (net.Conn, error) {
 	socket := a.socket
 	a.mu.RUnlock()
 	network, addr := parseSocket(socket)
+	if network == "unix" {
+		if err := validateUnixSocket(addr); err != nil {
+			return nil, err
+		}
+	}
 	conn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, network, addr)
 	if err != nil {
 		if network == "tcp" {

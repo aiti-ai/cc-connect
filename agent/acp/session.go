@@ -139,14 +139,15 @@ type SessionConfig struct {
 // ends the session (Close also closes it).
 func NewSession(ctx context.Context, conn io.ReadWriteCloser, cfg SessionConfig) (core.AgentSession, error) {
 	s, err := newSessionBase(ctx, acpSessionConfig{
-		workDir:         cfg.WorkDir,
-		resumeSessionID: cfg.ResumeSessionID,
-		initialMode:     cfg.InitialMode,
+		workDir:          cfg.WorkDir,
+		resumeSessionID:  cfg.ResumeSessionID,
+		initialMode:      cfg.InitialMode,
 		metaModel:        cfg.InitialModel,
 		metaThinking:     cfg.InitialThinkingLevel,
 		noResumeFallback: cfg.NoResumeFallback,
 	})
 	if err != nil {
+		_ = conn.Close()
 		return nil, err
 	}
 	s.conn = conn
@@ -170,9 +171,9 @@ func NewSession(ctx context.Context, conn io.ReadWriteCloser, cfg SessionConfig)
 	}()
 
 	if err := s.applyHandshake(acpSessionConfig{
-		workDir:         cfg.WorkDir,
-		resumeSessionID: cfg.ResumeSessionID,
-		initialMode:     cfg.InitialMode,
+		workDir:          cfg.WorkDir,
+		resumeSessionID:  cfg.ResumeSessionID,
+		initialMode:      cfg.InitialMode,
 		metaModel:        cfg.InitialModel,
 		metaThinking:     cfg.InitialThinkingLevel,
 		noResumeFallback: cfg.NoResumeFallback,

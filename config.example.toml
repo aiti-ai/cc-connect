@@ -2549,7 +2549,8 @@ app_secret = "your-feishu-app-secret"
 # pi-web 侧由 aiti-channels 扩展在进程内常驻 ACP server 并监听 Unix socket；
 # cc-connect 直接 dial 该 socket 复用完整 ACP 会话逻辑（type=acp + 连接器是
 # 等价的兜底路径；type=piweb 无连接器进程，链路更短）。
-# socket 位于 ~/.pi/web/data/aiti-channels/config/acp/<instance>.sock（instance 默认 default）。
+# socket 路径可从 pi-web 面板查看（例如 ~/.pi/web/data/aiti-channels/cache/acp/default.sock）；
+# Unix 下 socket 必须属主为当前用户且权限 0600（放在 0700 目录中），否则 piweb 拒绝连接。
 #
 # [[projects]]
 # name = "piweb-demo"
@@ -2558,8 +2559,8 @@ app_secret = "your-feishu-app-secret"
 # type = "piweb"
 #
 # [projects.agent.options]
-# work_dir = "/path/to/project"
-# socket = "~/.pi/web/data/aiti-channels/config/acp/default.sock"   # pi-web ACP socket (POSIX)
+# work_dir = "/path/to/project"                                     # 必填 / required
+# socket = "~/.pi/web/data/aiti-channels/cache/acp/default.sock"   # pi-web ACP socket (POSIX)
 # Windows：pi-web 侧 ACP server 为命名管（Go 无法直连），改走 pi-web 侧的 TCP 桥：
 # socket = "tcp://127.0.0.1:<port>"   # pi-web ACP socket (Windows, TCP bridge)
 # display_name = "pi-web 会话"
