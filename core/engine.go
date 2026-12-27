@@ -13437,7 +13437,7 @@ func (e *Engine) cmdDir(p Platform, msg *Message, args []string) {
 					if dir == currentDir {
 						marker = "▶"
 					}
-					sb.WriteString(fmt.Sprintf("\n  %s %d. %s", marker, i+1, dir))
+					fmt.Fprintf(&sb, "\n  %s %d. %s", marker, i+1, dir)
 				}
 				sb.WriteString("\n\n")
 				sb.WriteString(e.i18n.T(MsgDirHistoryHint))
